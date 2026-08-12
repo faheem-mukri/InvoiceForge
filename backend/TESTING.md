@@ -264,3 +264,9 @@ you have probably reached for `vi.mock()`. It cannot intercept CommonJS
 **Tests pass alone but fail together** — shared state. Check for a module-level
 cache (see the `exchangeRates` tests, which reset modules) or a fixture using a
 hard-coded unique value.
+
+**A service's coverage collapses after you import it in a test** — `await
+import()` of a CommonJS file creates a second instance, and coverage is reported
+for both, so a barely-executed duplicate drags the percentage down. Import app
+services through `helpers/appModule.js`, which uses `createRequire` to reach the
+same instance the running app holds.

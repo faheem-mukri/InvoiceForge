@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { registerUser, createInvoice, createSentInvoice } from '../helpers/api.js';
+import { registerUser, createInvoice, createSentInvoice, client } from '../helpers/api.js';
 import { getPool } from '../helpers/testDb.js';
+import { invoiceService } from '../helpers/appModule.js';
 
 /**
  * OVERDUE was previously unreachable: due_date was validated and stored but
@@ -211,7 +212,6 @@ describe('actions available on an overdue invoice', () => {
     const { agent } = await registerUser();
     const invoiceId = await makeOverdue(agent);
 
-    const { client } = await import('../helpers/api.js');
     const res = await client().get(`/public/invoices/${invoiceId}`);
 
     expect(res.status).toBe(200);
@@ -247,8 +247,7 @@ describe('markOverdueInvoices (scheduled sweep)', () => {
     await setDueDate(a.invoiceId, '-1 day');
     await setDueDate(b.invoiceId, '-1 day');
 
-    const { markOverdueInvoices } = await import('../../src/services/invoice.service.js');
-    const count = await markOverdueInvoices();
+    const count = await invoiceService.markOverdueInvoices();
 
     expect(count).toBe(2);
     expect(await statusOf(a.invoiceId)).toBe('OVERDUE');
@@ -260,9 +259,8 @@ describe('markOverdueInvoices (scheduled sweep)', () => {
     const { invoiceId } = await createSentInvoice(agent);
     await setDueDate(invoiceId, '-1 day');
 
-    const { markOverdueInvoices } = await import('../../src/services/invoice.service.js');
-    expect(await markOverdueInvoices()).toBe(1);
-    expect(await markOverdueInvoices()).toBe(0);
+    expect(await invoiceService.markOverdueInvoices()).toBe(1);
+    expect(await invoiceService.markOverdueInvoices()).toBe(0);
 
     expect(await statusOf(invoiceId)).toBe('OVERDUE');
   });
@@ -271,8 +269,6 @@ describe('markOverdueInvoices (scheduled sweep)', () => {
     const { agent } = await registerUser();
     await createSentInvoice(agent); // due in the future
 
-    const { markOverdueInvoices } = await import('../../src/services/invoice.service.js');
-
-    expect(await markOverdueInvoices()).toBe(0);
+    expect(await invoiceService.markOverdueInvoices()).toBe(0);
   });
 });

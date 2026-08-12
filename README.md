@@ -162,7 +162,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 ## Testing
 
-506 tests covering authentication, two-factor auth, password reset, account deletion, invoices, overdue tracking, clients, products, payments, webhooks, business settings, middleware and database integrity.
+522 tests covering authentication, two-factor auth, password reset, account deletion, invoices, overdue tracking, clients, products, payments, Stripe Connect, webhooks, business settings, middleware and database integrity. Coverage is enforced in CI.
 
 ```bash
 cd backend
