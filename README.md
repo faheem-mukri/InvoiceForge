@@ -4,7 +4,6 @@ A full-stack, multi-user invoicing SaaS for freelancers, consultants, and small 
 
 Each user runs their own business inside the app: their own clients, branding, payment settings, and — via Stripe Connect — their own money.
 
-> **Deploying to production?** See [`DEPLOYMENT.md`](./DEPLOYMENT.md).
 > **Working on the tests?** See [`backend/TESTING.md`](./backend/TESTING.md).
 
 ---
@@ -18,6 +17,7 @@ Each user runs their own business inside the app: their own clients, branding, p
 - **PDF export** — server-rendered PDFs with an embedded Unicode font, so symbols like `₹`, `€`, and `£` render correctly. Downloads are named after the invoice number.
 - **Email delivery** — invoices sent with the PDF attached and a "Pay Now" link. Mail goes out from the app's verified sender showing the business name, with `Reply-To` pointing at the business so client replies reach them, not the platform.
 - **Payments** — Stripe Connect direct charges so each business is paid into their own account, plus manual mark-as-paid for cash/bank transfer/UPI. Optional platform fee.
+- **Overdue tracking** — invoices move from `SENT` to `OVERDUE` the day after their due date, settled on read and by a daily sweep. Overdue invoices can still be paid and resent as reminders.
 - **Multi-currency dashboard** — revenue from invoices in any currency is normalised into the business's base currency using cached exchange rates, with a static fallback if the rate service is unreachable.
 - **Clients** — reusable client directory with billing/shipping details.
 - **Guest invoices** — generate a one-off PDF without an account; nothing is stored.
@@ -52,8 +52,7 @@ InvoiceForge/
 │   └── src/
 │       ├── app/        routes ((auth), (dashboard), guest, landing)
 │       ├── components/ context/  lib/
-├── .github/workflows/  CI (lint, build, tests, coverage)
-└── DEPLOYMENT.md       production setup guide
+└── .github/workflows/  CI (lint, build, tests, coverage)
 ```
 
 ---
@@ -147,6 +146,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `npm run test:watch` | Watch mode |
 | `npm run test:coverage` | Run with coverage, enforcing thresholds |
 | `npm run test:unit` | Fast unit tests only — no database needed |
+| `node scripts/markOverdue.js` | Move `SENT` invoices past their due date to `OVERDUE` (run daily via cron) |
 | `node scripts/purge.js` | Permanently delete accounts past their 30-day grace period (run daily via cron) |
 
 **Frontend**
@@ -162,7 +162,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 ## Testing
 
-485 tests covering authentication, two-factor auth, password reset, account deletion, invoices, clients, products, payments, webhooks, business settings, middleware and database integrity.
+506 tests covering authentication, two-factor auth, password reset, account deletion, invoices, overdue tracking, clients, products, payments, webhooks, business settings, middleware and database integrity.
 
 ```bash
 cd backend
@@ -203,6 +203,25 @@ against a real database in CI exactly as they do locally.
 To make a failing build actually stop a deploy, point branch protection at the
 `ci-passed` job and enable "wait for CI" in your host — otherwise Vercel and
 Render deploy on push and ignore the result.
+
+---
+
+## Scheduled jobs
+
+Two maintenance jobs should run daily in production. Both are idempotent, so
+running them more often is harmless.
+
+```
+0 1 * * *   node backend/scripts/markOverdue.js   # SENT -> OVERDUE past the due date
+0 2 * * *   node backend/scripts/purge.js         # erase accounts past the 30-day grace period
+```
+
+Neither is strictly required — the API settles the overdue transition before any
+response that reports status, and expired accounts are purged opportunistically
+on the next login attempt. The schedule matters when nobody logs in: reminder
+emails, reports and anything reading the database directly would otherwise see
+stale figures, and data-retention commitments need the purge to happen on time
+regardless of activity.
 
 ---
 

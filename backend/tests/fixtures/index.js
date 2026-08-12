@@ -59,9 +59,21 @@ export function fakeItem(overrides = {}) {
   };
 }
 
+/** A date `days` from today, as YYYY-MM-DD. */
+function isoDate(days = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 /**
  * Invoice payload for POST /invoices. The API uses snake_case, and money is in
  * minor units (cents).
+ *
+ * Dates are relative to today, not hardcoded: a fixed future date silently
+ * becomes a past one, at which point every fixture invoice would be transitioned
+ * to OVERDUE and unrelated tests would start failing. Tests that need an overdue
+ * invoice backdate the due date explicitly.
  */
 export function fakeInvoice(overrides = {}) {
   return {
@@ -69,8 +81,8 @@ export function fakeInvoice(overrides = {}) {
     client_name: 'Acme Ltd',
     client_email: `client-${uniq()}@example.test`,
     currency: 'INR',
-    issue_date: '2026-01-01',
-    due_date: '2026-01-15',
+    issue_date: isoDate(0),
+    due_date: isoDate(15),
     items: [fakeItem()],
     ...overrides,
   };

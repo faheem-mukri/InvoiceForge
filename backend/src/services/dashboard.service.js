@@ -1,7 +1,12 @@
 const pool = require("../db");
 const { getRates, convertMinor } = require("../utils/exchangeRates");
+const { markOverdueInvoices } = require("./invoice.service");
 
 async function getDashboard(userId) {
+  // The dashboard reports an overdue total, so settle the transition first —
+  // otherwise the figure is always zero.
+  await markOverdueInvoices(userId);
+
   const [counts, revenueByCurrency, recentInvoices, recentClients, businessRes] =
     await Promise.all([
       pool.query(

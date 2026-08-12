@@ -579,7 +579,9 @@ async function getInvoiceForPdf(userId, invoiceId) {
   if (invoiceResult.rows.length === 0) throw new Error('INVOICE_NOT_FOUND');
 
   const invoice = invoiceResult.rows[0];
-  if (invoice.status !== 'SENT' && invoice.status !== 'PAID') {
+  // An invoice that has been issued can be printed — including an overdue one,
+  // which is precisely when a copy tends to be needed for chasing payment.
+  if (!['SENT', 'OVERDUE', 'PAID'].includes(invoice.status)) {
     throw new Error('INVOICE_NOT_SENT');
   }
 
@@ -600,7 +602,45 @@ async function getInvoiceForPdf(userId, invoiceId) {
   };
 }
 
+/**
+ * Transitions SENT invoices past their due date to OVERDUE.
+ *
+ * Nothing else in the system assigns this status, so without it an unpaid
+ * invoice stays SENT forever and the overdue figures are always zero.
+ *
+ * Notes on the rule:
+ *  - An invoice with no due date can never be overdue.
+ *  - `due_date < CURRENT_DATE` means an invoice due today is not yet overdue;
+ *    it becomes overdue the day after, since payment is due by end of day.
+ *  - Only SENT moves. PAID and CANCELLED are terminal, and DRAFT was never
+ *    billed to anyone.
+ *
+ * Called before reads that surface status, and by scripts/markOverdue.js for a
+ * scheduled sweep. Scoping to one user keeps it a cheap indexed update that
+ * usually matches no rows.
+ *
+ * @param {string|null} userId Restrict to one user, or null for all users.
+ * @returns {Promise<number>} How many invoices were transitioned.
+ */
+async function markOverdueInvoices(userId = null) {
+  const result = await pool.query(
+    `UPDATE invoices
+     SET status = 'OVERDUE', updated_at = now()
+     WHERE status = 'SENT'
+       AND due_date IS NOT NULL
+       AND due_date < CURRENT_DATE
+       AND deleted_at IS NULL
+       ${userId ? 'AND user_id = $1' : ''}
+     RETURNING id`,
+    userId ? [userId] : []
+  );
+  return result.rowCount;
+}
+
 async function listInvoices(userId, { status, q, page, limit }) {
+  // Keep stored status truthful before reporting it.
+  await markOverdueInvoices(userId);
+
   const params = [userId];
   const conditions = ['user_id = $1', 'deleted_at IS NULL'];
 
@@ -647,6 +687,8 @@ async function listInvoices(userId, { status, q, page, limit }) {
 }
 
 async function getInvoiceById(userId, invoiceId) {
+  await markOverdueInvoices(userId);
+
   const invoiceResult = await pool.query(
     `SELECT * FROM invoices WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
     [invoiceId, userId]
@@ -671,6 +713,8 @@ async function getInvoiceById(userId, invoiceId) {
 }
 
 async function getInvoiceSummary(userId) {
+  await markOverdueInvoices(userId);
+
   const result = await pool.query(
     `SELECT status, COUNT(*) as count
      FROM invoices
@@ -762,4 +806,5 @@ module.exports = {
   getInvoiceById,
   getInvoiceSummary,
   getPublicInvoice,
+  markOverdueInvoices,
 };

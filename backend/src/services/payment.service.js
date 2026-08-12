@@ -46,7 +46,11 @@ async function loadSentInvoice(userId, invoiceId) {
 
   const invoice = invoiceResult.rows[0];
 
-  if (invoice.status !== "SENT") {
+  // OVERDUE is payable: being late is a reason to collect, not to refuse. This
+  // matches loadPayableInvoiceById below, which the customer-facing checkout
+  // uses — without it the owner could not take payment on an invoice the
+  // customer could.
+  if (invoice.status !== "SENT" && invoice.status !== "OVERDUE") {
     throw new Error("INVALID_INVOICE_STATE");
   }
 
