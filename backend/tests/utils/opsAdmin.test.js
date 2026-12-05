@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import opsAuth from '../../src/services/opsAuth.service.js';
-import requireOpsAdmin from '../../src/middleware/requireOpsAdmin.js';
+
+const require = createRequire(import.meta.url);
+const opsAuth = require('../../src/services/opsAuth.service.js');
+const requireOpsAdmin = require('../../src/middleware/requireOpsAdmin.js');
 
 const {
   isOpsConfigured,

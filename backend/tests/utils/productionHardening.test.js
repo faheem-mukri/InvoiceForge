@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import logger from '../../src/utils/logger.js';
-import envModule from '../../src/utils/env.js';
-import emailModule from '../../src/utils/email.js';
-import rateLimitModule from '../../src/middleware/rateLimit.js';
-import emailQueueModule from '../../src/queues/emailQueue.js';
-import guestController from '../../src/controllers/guest.controller.js';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const logger = require('../../src/utils/logger.js');
+const envModule = require('../../src/utils/env.js');
+const emailModule = require('../../src/utils/email.js');
+const rateLimitModule = require('../../src/middleware/rateLimit.js');
+const emailQueueModule = require('../../src/queues/emailQueue.js');
+const guestController = require('../../src/controllers/guest.controller.js');
 
 const { sanitizeValue } = logger;
 const { validateEnv } = envModule;

@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import cryptoModule from '../../src/utils/crypto.js';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const cryptoModule = require('../../src/utils/crypto.js');
 
 const { encrypt, decrypt } = cryptoModule;
 

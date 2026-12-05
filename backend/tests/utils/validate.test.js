@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import validateModule from '../../src/utils/validate.js';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const validateModule = require('../../src/utils/validate.js');
 
 const { isValidEmail, normalizeEmail, validatePassword, MIN_PASSWORD_LENGTH } = validateModule;
 

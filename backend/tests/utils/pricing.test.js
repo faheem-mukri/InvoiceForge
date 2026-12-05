@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import pricingModule from '../../src/utils/pricing.js';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const pricingModule = require('../../src/utils/pricing.js');
 
 const { computeTotals, computeItemTotal } = pricingModule;
 

@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { createRequire } from 'node:module';
 import zlib from 'node:zlib';
-import imageValidateModule from '../../src/utils/imageValidate.js';
 import { validPngBuffer } from '../fixtures/index.js';
+
+const require = createRequire(import.meta.url);
+const imageValidateModule = require('../../src/utils/imageValidate.js');
 
 const { validateImage } = imageValidateModule;
 

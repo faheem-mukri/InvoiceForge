@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import recurringModule from '../../src/services/recurring.service.js';
-import pdfModule from '../../src/pdf/invoicePdf.js';
+
+const require = createRequire(import.meta.url);
+const recurringModule = require('../../src/services/recurring.service.js');
+const pdfModule = require('../../src/pdf/invoicePdf.js');
 
 const { computeNextRunDate, addDaysIso, normalizeRecurringPayload } = recurringModule;
 const { generateInvoicePdfBuffer } = pdfModule;
