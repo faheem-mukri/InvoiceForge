@@ -124,81 +124,18 @@ describe('GET /payment-settings/stripe/status', () => {
   });
 });
 
-describe('online payment depends on a connected account', () => {
-  it('refuses public checkout before the business connects Stripe', async () => {
-    // Without a connected account the charge would land in the platform's
-    // balance, so refusing is safer than misrouting the customer's money.
+describe('public checkout is disabled for invoice privacy', () => {
+  it('returns 404 on public checkout even when Stripe is connected', async () => {
     const { agent } = await registerUser();
+    await agent.post('/payment-settings/stripe/connect');
+    await agent.get('/payment-settings/stripe/status');
+    await agent.put('/payment-settings').send({ stripe_enabled: true });
     const { invoiceId } = await createSentInvoice(agent);
 
     const res = await client().post(`/public/invoices/${invoiceId}/checkout`);
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(res.body)).toMatch(/stripe/i);
+    expect(res.status).toBe(404);
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
-  });
-
-  it('creates the charge on the connected account once onboarding completes', async () => {
-    const { agent, userId } = await registerUser();
-    await agent.post('/payment-settings/stripe/connect');
-    await agent.get('/payment-settings/stripe/status'); // -> CONNECTED
-    await agent.put('/payment-settings').send({ stripe_enabled: true });
-    const { invoiceId } = await createSentInvoice(agent);
-    const { stripe_account_id: accountId } = await settingsRow(userId);
-
-    const res = await client().post(`/public/invoices/${invoiceId}/checkout`);
-
-    expect(res.status).toBe(200);
-    // The second argument is what routes the money to the business.
-    const call = __calls.checkoutSessions.at(-1);
-    expect(call.options).toMatchObject({ stripeAccount: accountId });
-  });
-
-  it('charges the invoice total in the invoice currency', async () => {
-    const { agent } = await registerUser();
-    await agent.post('/payment-settings/stripe/connect');
-    await agent.get('/payment-settings/stripe/status');
-    await agent.put('/payment-settings').send({ stripe_enabled: true });
-    const { invoiceId } = await createSentInvoice(agent, { currency: 'INR' });
-
-    await client().post(`/public/invoices/${invoiceId}/checkout`);
-
-    const { params } = __calls.checkoutSessions.at(-1);
-    const lineItem = params.line_items[0];
-    expect(lineItem.price_data.currency.toUpperCase()).toBe('INR');
-    expect(lineItem.price_data.unit_amount).toBe(500000);
-  });
-
-  it('takes no platform fee when PLATFORM_FEE_PERCENT is unset', async () => {
-    const { agent } = await registerUser();
-    await agent.post('/payment-settings/stripe/connect');
-    await agent.get('/payment-settings/stripe/status');
-    await agent.put('/payment-settings').send({ stripe_enabled: true });
-    const { invoiceId } = await createSentInvoice(agent);
-
-    await client().post(`/public/invoices/${invoiceId}/checkout`);
-
-    const { params } = __calls.checkoutSessions.at(-1);
-    expect(params.payment_intent_data?.application_fee_amount ?? 0).toBe(0);
-  });
-
-  it('applies a platform fee when one is configured', async () => {
-    const { agent } = await registerUser();
-    await agent.post('/payment-settings/stripe/connect');
-    await agent.get('/payment-settings/stripe/status');
-    await agent.put('/payment-settings').send({ stripe_enabled: true });
-    const { invoiceId } = await createSentInvoice(agent);
-
-    process.env.PLATFORM_FEE_PERCENT = '2';
-    try {
-      await client().post(`/public/invoices/${invoiceId}/checkout`);
-    } finally {
-      delete process.env.PLATFORM_FEE_PERCENT;
-    }
-
-    const { params } = __calls.checkoutSessions.at(-1);
-    // 2% of 5000.00
-    expect(params.payment_intent_data.application_fee_amount).toBe(10000);
   });
 });
 

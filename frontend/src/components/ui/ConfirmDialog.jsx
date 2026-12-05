@@ -1,10 +1,17 @@
 'use client';
 
-import Modal from './Modal';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+} from './AlertDialog';
 import Button from './Button';
 import Spinner from './Spinner';
 
-// Confirmation dialog for consequential actions (e.g. recording a payment).
+// Confirmation dialog built on Radix AlertDialog for consequential/destructive actions.
 export default function ConfirmDialog({
   open,
   onClose,
@@ -17,13 +24,18 @@ export default function ConfirmDialog({
   loading = false,
 }) {
   return (
-    <Modal
-      open={open}
-      onClose={loading ? undefined : onClose}
-      title={title}
-      size="sm"
-      footer={
-        <>
+    <AlertDialog open={!!open} onOpenChange={(next) => !next && !loading && onClose?.()}>
+      <AlertDialogContent className="max-w-sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          {description && (
+            <AlertDialogDescription asChild>
+              <div className="text-sm text-muted-foreground">{description}</div>
+            </AlertDialogDescription>
+          )}
+        </AlertDialogHeader>
+
+        <AlertDialogFooter className="pt-2">
           <Button variant="secondary" onClick={onClose} disabled={loading}>
             {cancelLabel}
           </Button>
@@ -34,16 +46,14 @@ export default function ConfirmDialog({
           >
             {loading ? (
               <span className="flex items-center gap-2">
-                <Spinner size={16} /> Working…
+                <Spinner size={15} /> Working…
               </span>
             ) : (
               confirmLabel
             )}
           </Button>
-        </>
-      }
-    >
-      {description}
-    </Modal>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

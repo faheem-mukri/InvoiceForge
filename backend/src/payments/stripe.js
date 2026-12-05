@@ -23,7 +23,12 @@ function isStripeConfigured() {
 function getStripe() {
   if (testClient) return testClient;
   if (!process.env.STRIPE_SECRET_KEY) throw new Error("STRIPE_NOT_CONFIGURED");
-  if (!client) client = new Stripe(process.env.STRIPE_SECRET_KEY);
+  if (!client) {
+    client = new Stripe(process.env.STRIPE_SECRET_KEY, {
+      timeout: 15_000,
+      maxNetworkRetries: 2,
+    });
+  }
   return client;
 }
 

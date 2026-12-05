@@ -27,10 +27,15 @@ async function getMe(req, res) {
     }
 
     const business = await getBusinessProfile(req.user.id);
+    let safeBusiness = null;
+    if (business) {
+      const { logo_data: _logoData, ...rest } = business;
+      safeBusiness = { ...rest, hasLogo: Boolean(_logoData) };
+    }
 
     return res.json({
       success: true,
-      data: { ...serializeUser(user), business },
+      data: { ...serializeUser(user), business: safeBusiness },
     });
   } catch (err) {
     console.error(err);

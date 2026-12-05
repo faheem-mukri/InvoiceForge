@@ -1,0 +1,161 @@
+# Render Blueprint for InvoiceForge Backend API, BullMQ Worker, Scheduled Jobs, Postgres, and Redis.
+# Deploy frontend separately on Vercel (rootDir: frontend) with BACKEND_URL pointing to invoiceforge-api.
+
+services:
+  - type: web
+    name: invoiceforge-api
+    runtime: node
+    plan: starter
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm run db:migrate && node src/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: invoiceforge-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: invoiceforge-redis
+          property: connectionString
+      - key: DATABASE_SSL
+        value: 'true'
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: OPS_ADMIN_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: OPS_ADMIN_USERNAME
+        sync: false
+      - key: OPS_ADMIN_PASSWORD_HASH
+        sync: false
+
+  - type: worker
+    name: invoiceforge-worker
+    runtime: node
+    plan: starter
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: node src/worker.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: invoiceforge-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: invoiceforge-redis
+          property: connectionString
+      - key: DATABASE_SSL
+        value: 'true'
+      - key: ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: ENCRYPTION_KEY
+      - key: SMTP_HOST
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_HOST
+      - key: SMTP_PORT
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_PORT
+      - key: SMTP_USER
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_USER
+      - key: SMTP_PASS
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_PASS
+      - key: EMAIL_FROM
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: EMAIL_FROM
+
+  - type: cron
+    name: invoiceforge-daily-jobs
+    runtime: node
+    plan: starter
+    rootDir: backend
+    schedule: '0 7 * * *'
+    buildCommand: npm ci
+    startCommand: npm run reminders && npm run recurring
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: invoiceforge-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: 'true'
+      - key: ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: ENCRYPTION_KEY
+      - key: SMTP_HOST
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_HOST
+      - key: SMTP_PORT
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_PORT
+      - key: SMTP_USER
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_USER
+      - key: SMTP_PASS
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: SMTP_PASS
+      - key: EMAIL_FROM
+        fromService:
+          type: web
+          name: invoiceforge-api
+          envVarKey: EMAIL_FROM
+
+  - type: redis
+    name: invoiceforge-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+
+databases:
+  - name: invoiceforge-db
+    plan: starter
+    databaseName: invoiceforge
+    user: invoiceforge

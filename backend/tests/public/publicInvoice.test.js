@@ -3,24 +3,20 @@ import { client, registerUser, createInvoice, createSentInvoice } from '../helpe
 import { fakeInvoice } from '../fixtures/index.js';
 
 /**
- * These endpoints are unauthenticated, which makes them the product's largest
- * exposed surface. The invoice UUID is the only credential, so the tests focus
- * on what a stranger can and cannot see: a payable invoice is viewable, a draft
- * is not, and nothing internal leaks.
+ * Stored invoices are strictly private — unauthenticated /public/invoices/*
+ * endpoints must always refuse with 404 regardless of invoice status.
  */
-describe('GET /public/invoices/:id', () => {
-  it('shows a sent invoice to the customer who has the link', async () => {
+describe('GET /public/invoices/:id (disabled / strictly private)', () => {
+  it('returns 404 even for a sent invoice', async () => {
     const { agent } = await registerUser();
-    const { invoiceId, invoiceNumber } = await createSentInvoice(agent);
+    const { invoiceId } = await createSentInvoice(agent);
 
     const res = await client().get(`/public/invoices/${invoiceId}`);
 
-    expect(res.status).toBe(200);
-    expect(JSON.stringify(res.body)).toContain(invoiceNumber);
+    expect(res.status).toBe(404);
   });
 
-  it('hides a draft invoice', async () => {
-    // A draft is not yet a claim on anyone, so it must not be publicly visible.
+  it('returns 404 for a draft invoice', async () => {
     const { agent } = await registerUser();
     const { invoiceId } = await createInvoice(agent);
 
@@ -35,46 +31,21 @@ describe('GET /public/invoices/:id', () => {
     expect(res.status).toBe(404);
   });
 
-  it('handles a malformed id without a server error', async () => {
+  it('returns 404 for a malformed id without a server error', async () => {
     const res = await client().get('/public/invoices/not-a-uuid');
 
-    expect(res.status).not.toBe(500);
-  });
-
-  it('does not expose the owner\'s internal identifiers', async () => {
-    // The customer needs the invoice, not our user or account ids.
-    const { agent, userId } = await registerUser();
-    const { invoiceId } = await createSentInvoice(agent);
-
-    const res = await client().get(`/public/invoices/${invoiceId}`);
-
-    expect(JSON.stringify(res.body)).not.toContain(userId);
-  });
-
-  it('does not expose credentials or secrets', async () => {
-    const { agent } = await registerUser();
-    const { invoiceId } = await createSentInvoice(agent);
-
-    const res = await client().get(`/public/invoices/${invoiceId}`);
-
-    const body = JSON.stringify(res.body);
-    expect(body).not.toMatch(/\$2[aby]\$/);        // no password hash
-    expect(body).not.toMatch(/two_factor_secret/); // no 2FA secret
-    expect(body).not.toMatch(/enc:v1:/);           // no encrypted payloads
+    expect(res.status).toBe(404);
   });
 });
 
-describe('POST /public/invoices/:id/checkout', () => {
-  it('refuses when the business has not connected Stripe', async () => {
-    // Charging without a connected account would route the customer's money to
-    // the platform instead of the business.
+describe('POST /public/invoices/:id/checkout (disabled)', () => {
+  it('returns 404 even when the invoice exists', async () => {
     const { agent } = await registerUser();
     const { invoiceId } = await createSentInvoice(agent);
 
     const res = await client().post(`/public/invoices/${invoiceId}/checkout`);
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(res.body)).toMatch(/stripe/i);
+    expect(res.status).toBe(404);
   });
 
   it('returns 404 for an unknown invoice', async () => {
@@ -82,8 +53,7 @@ describe('POST /public/invoices/:id/checkout', () => {
       '/public/invoices/00000000-0000-0000-0000-000000000000/checkout'
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.status).not.toBe(500);
+    expect(res.status).toBe(404);
   });
 });
 

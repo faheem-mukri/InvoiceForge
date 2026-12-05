@@ -4,8 +4,11 @@ const {
   updateInvoice,
   duplicateInvoice,
   deleteInvoice,
+  cancelInvoice,
+  archiveInvoice,
   sendInvoice,
   resendInvoice,
+  remindInvoice,
   markInvoicePaid,
   getInvoiceForPdf,
   listInvoices,
@@ -150,7 +153,7 @@ async function downloadInvoicePdf(req, res) {
       req.user.id,
       req.params.invoiceId
     );
-    generateInvoicePdf(invoice, items, res, business);
+    await generateInvoicePdf(invoice, items, res, business);
   } catch (error) {
     if (!res.headersSent) {
       return handleInvoiceError(res, error, 'Could not generate PDF for invoice.');
@@ -159,9 +162,45 @@ async function downloadInvoicePdf(req, res) {
   }
 }
 
+async function cancelInvoiceController(req, res) {
+  try {
+    await cancelInvoice(req.user.id, req.params.invoiceId);
+    return res.json({ success: true, data: { message: 'Invoice cancelled.' } });
+  } catch (error) {
+    return handleInvoiceError(res, error, 'Could not cancel invoice.');
+  }
+}
+
+async function archiveInvoiceController(req, res) {
+  try {
+    const result = await archiveInvoice(req.user.id, req.params.invoiceId, true);
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    return handleInvoiceError(res, error, 'Could not archive invoice.');
+  }
+}
+
+async function unarchiveInvoiceController(req, res) {
+  try {
+    const result = await archiveInvoice(req.user.id, req.params.invoiceId, false);
+    return res.json({ success: true, data: result });
+  } catch (error) {
+    return handleInvoiceError(res, error, 'Could not unarchive invoice.');
+  }
+}
+
+async function remindInvoiceController(req, res) {
+  try {
+    const result = await remindInvoice(req.user.id, req.params.invoiceId);
+    return res.json({ success: true, message: 'Reminder sent.', data: result || {} });
+  } catch (error) {
+    return handleInvoiceError(res, error, 'Could not send reminder.');
+  }
+}
+
 async function listInvoicesController(req, res) {
   try {
-    const { status, q, page = 1, limit = 10 } = req.query;
+    const { status, type, q, from, to, archived, page = 1, limit = 10 } = req.query;
     const validStatuses = ['DRAFT', 'SENT', 'PAID', 'OVERDUE', 'CANCELLED'];
     if (status && !validStatuses.includes(status)) {
       return res.status(400).json({
@@ -169,10 +208,20 @@ async function listInvoicesController(req, res) {
         error: { code: 'VALIDATION_ERROR', message: `status must be one of: ${validStatuses.join(', ')}` },
       });
     }
+    if (type && !['PRODUCT', 'SERVICE'].includes(type)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'type must be PRODUCT or SERVICE' },
+      });
+    }
 
     const result = await listInvoices(req.user.id, {
       status: status || null,
+      type: type || null,
       q: q || null,
+      from: from || null,
+      to: to || null,
+      archived: archived || null,
       page: Math.max(1, parseInt(page, 10) || 1),
       limit: Math.min(100, Math.max(1, parseInt(limit, 10) || 10)),
     });
@@ -206,8 +255,12 @@ module.exports = {
   updateInvoiceController,
   duplicateInvoiceController,
   deleteInvoiceController,
+  cancelInvoiceController,
+  archiveInvoiceController,
+  unarchiveInvoiceController,
   sendInvoiceController,
   resendInvoiceController,
+  remindInvoiceController,
   markInvoicePaidController,
   downloadInvoicePdf,
   listInvoicesController,

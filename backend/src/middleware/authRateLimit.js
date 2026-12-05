@@ -1,22 +1,55 @@
 const rateLimit = require("express-rate-limit");
+const sharedRateLimit = require("./rateLimit");
 
-// Throttles sensitive auth endpoints (login, register, password reset, 2FA)
+// Throttles sensitive auth endpoints (login, register, password reset, 2FA, refresh)
 // to slow down brute-force and credential-stuffing attempts.
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  // Read per request rather than captured at module load, so the ceiling can be
-  // changed without rebuilding the middleware (and so tests can lower it).
-  limit: () => Number(process.env.AUTH_RATE_LIMIT_MAX) || 20, // per IP per window
+  windowMs: 15 * 60 * 1000,
+  limit: () => Number(process.env.AUTH_RATE_LIMIT_MAX) || 20,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     success: false,
     error: { code: "RATE_LIMITED", message: "Too many attempts. Please try again later." },
   },
-  // The automated test suite makes far more than 20 auth calls per run, so it
-  // opts out via DISABLE_RATE_LIMIT. The dedicated rate-limit test re-enables
-  // the limiter (with a small max) to verify the real behaviour.
   skip: () => process.env.DISABLE_RATE_LIMIT === "true",
 });
 
-module.exports = { authLimiter };
+// Protects outbound email routes (/send, /resend, /remind) against inbox/quota abuse.
+const emailLimiter = sharedRateLimit({
+  prefix: "rl:email",
+  windowMs: 15 * 60 * 1000,
+  max: () => Number(process.env.EMAIL_RATE_LIMIT_MAX) || 30,
+  keyGenerator: (req) => req.user?.id || req.ip,
+});
+
+// Protects invoice creation bursts.
+const invoiceCreateLimiter = sharedRateLimit({
+  prefix: "rl:inv-create",
+  windowMs: 60 * 1000,
+  max: () => Number(process.env.INVOICE_CREATE_RATE_LIMIT_MAX) || 30,
+  keyGenerator: (req) => req.user?.id || req.ip,
+});
+
+// Protects unauthenticated public invoice portal lookups.
+const publicReadLimiter = sharedRateLimit({
+  prefix: "rl:pub-read",
+  windowMs: 60 * 1000,
+  max: () => Number(process.env.PUBLIC_READ_RATE_LIMIT_MAX) || 60,
+});
+
+// Protects public/authenticated gateway checkout creation from API spamming.
+const paymentCheckoutLimiter = sharedRateLimit({
+  prefix: "rl:pay-checkout",
+  windowMs: 5 * 60 * 1000,
+  max: () => Number(process.env.PAYMENT_CHECKOUT_RATE_LIMIT_MAX) || 25,
+  keyGenerator: (req) => req.user?.id || req.ip,
+});
+
+module.exports = {
+  authLimiter,
+  emailLimiter,
+  invoiceCreateLimiter,
+  publicReadLimiter,
+  paymentCheckoutLimiter,
+};

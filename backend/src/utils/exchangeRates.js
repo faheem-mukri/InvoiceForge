@@ -8,6 +8,8 @@
 //
 // All rates are expressed relative to USD: rates[CUR] = how many CUR per 1 USD.
 
+const { getRedisClient } = require("../services/redis");
+
 const STATIC_RATES = {
   USD: 1,
   EUR: 0.92,
@@ -21,11 +23,44 @@ const STATIC_RATES = {
 };
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const REDIS_FX_KEY = "invoiceforge:fx:USD";
 let cache = { rates: null, fetchedAt: 0, live: false };
+
+async function readRedisFxCache() {
+  const redis = getRedisClient();
+  if (!redis) return null;
+  try {
+    if (redis.status === "wait") await redis.connect();
+    const raw = await redis.get(REDIS_FX_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.rates && parsed.rates.USD === 1) return parsed;
+  } catch {
+    // Non-fatal: fall through to HTTP fetch
+  }
+  return null;
+}
+
+async function writeRedisFxCache(payload, ttlSeconds) {
+  const redis = getRedisClient();
+  if (!redis) return;
+  try {
+    if (redis.status === "wait") await redis.connect();
+    await redis.set(REDIS_FX_KEY, JSON.stringify(payload), "EX", ttlSeconds);
+  } catch {
+    // Non-fatal
+  }
+}
 
 async function getRates() {
   const now = Date.now();
   if (cache.rates && now - cache.fetchedAt < CACHE_TTL_MS) {
+    return cache;
+  }
+
+  const shared = await readRedisFxCache();
+  if (shared && now - (shared.fetchedAt || 0) < CACHE_TTL_MS) {
+    cache = shared;
     return cache;
   }
 
@@ -36,6 +71,7 @@ async function getRates() {
     const data = await res.json();
     if (data && data.result === "success" && data.rates && data.rates.USD === 1) {
       cache = { rates: data.rates, fetchedAt: now, live: true };
+      await writeRedisFxCache(cache, Math.floor(CACHE_TTL_MS / 1000));
       return cache;
     }
     throw new Error("Unexpected exchange-rate response");

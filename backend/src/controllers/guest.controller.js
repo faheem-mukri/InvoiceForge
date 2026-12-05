@@ -15,6 +15,9 @@ async function createGuestInvoice(req, res) {
     const {
       type,
       invoice_number,
+      business_name,
+      business_email,
+      template,
       client_name,
       client_email,
       client_address,
@@ -23,6 +26,7 @@ async function createGuestInvoice(req, res) {
       discount_amount,
       payment_method,
       due_date,
+      notes,
       items,
     } = req.body;
 
@@ -49,43 +53,59 @@ async function createGuestInvoice(req, res) {
       );
     }
 
-    if (!Array.isArray(items) || items.length === 0) {
-      return validationError(res, "INVALID_ITEMS", "items must be a non-empty array");
+    if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+      return validationError(res, "INVALID_ITEMS", "items must be a non-empty array of up to 100 items");
+    }
+
+    if (
+      String(client_name).length > 200 ||
+      (client_address && String(client_address).length > 1000) ||
+      (business_name && String(business_name).length > 200) ||
+      (notes && String(notes).length > 1000)
+    ) {
+      return validationError(res, "VALIDATION_ERROR", "Field length exceeds maximum allowed");
     }
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      if (!item.description || item.quantity == null || item.unit_price == null) {
+      if (!item || !String(item.description || "").trim() || item.quantity == null || item.unit_price == null) {
         return validationError(
           res,
           "INVALID_ITEM",
           `Item at index ${i} is missing description, quantity, or unit_price`
         );
       }
-      if (item.quantity <= 0) {
+      const qty = Number(item.quantity);
+      const unitPrice = Number(item.unit_price);
+      if (!Number.isInteger(qty) || qty <= 0 || qty > 1_000_000) {
         return validationError(
           res,
           "INVALID_ITEM",
-          `Item at index ${i} must have quantity greater than 0`
+          `Item at index ${i} must have a valid positive integer quantity`
         );
       }
-      if (item.unit_price < 0) {
+      if (!Number.isInteger(unitPrice) || unitPrice < 0 || unitPrice > 1_000_000_000) {
         return validationError(
           res,
           "INVALID_ITEM",
-          `Item at index ${i} must have unit_price >= 0`
+          `Item at index ${i} must have a valid integer unit_price >= 0`
         );
       }
     }
 
-    const taxAmount = tax_amount ?? 0;
-    const discountAmount = discount_amount ?? 0;
+    const taxAmount = Number(tax_amount ?? 0);
+    const discountAmount = Number(discount_amount ?? 0);
 
-    if (taxAmount < 0 || discountAmount < 0) {
+    if (
+      !Number.isInteger(taxAmount) ||
+      !Number.isInteger(discountAmount) ||
+      taxAmount < 0 ||
+      discountAmount < 0
+    ) {
       return validationError(
         res,
         "INVALID_AMOUNT",
-        "tax and discount must be >= 0"
+        "tax and discount must be non-negative integers"
       );
     }
 
@@ -118,10 +138,24 @@ async function createGuestInvoice(req, res) {
       discount_amount: discountAmount,
       total_amount: totalAmount,
       payment_method: payment_method || null,
+      notes: notes ? String(notes).trim() : null,
       issue_date: new Date(),
       due_date: due_date || null,
       paid_at: null,
     };
+
+    const safeTemplate = ["CLASSIC", "MODERN", "MINIMAL"].includes(String(template || "").toUpperCase())
+      ? String(template).toUpperCase()
+      : "CLASSIC";
+
+    const guestBusiness =
+      business_name || business_email || safeTemplate !== "CLASSIC"
+        ? {
+            business_name: business_name ? String(business_name).trim() : null,
+            business_email: business_email ? String(business_email).trim() : null,
+            invoice_template: safeTemplate,
+          }
+        : null;
 
     const pdfItems = items.map((item, i) => ({
       description: item.description,
@@ -131,7 +165,7 @@ async function createGuestInvoice(req, res) {
       position: i + 1,
     }));
 
-    generateInvoicePdf(invoice, pdfItems, res);
+    await generateInvoicePdf(invoice, pdfItems, res, guestBusiness);
   } catch (error) {
     console.error(error);
     if (!res.headersSent) {

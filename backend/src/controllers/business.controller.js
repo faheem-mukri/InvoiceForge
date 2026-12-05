@@ -20,6 +20,8 @@ const LOGO_ERRORS = {
   INVALID_LOGO_TYPE: "Logo must be a PNG or JPEG image.",
   INVALID_LOGO_DATA: "The logo image could not be read. Please try another file.",
   LOGO_TOO_LARGE: "Logo must be smaller than 512 KB.",
+  INVALID_BRAND_COLOR: "Brand accent color must be a 6-digit hex code (e.g. #0f172a).",
+  INVALID_INVOICE_TEMPLATE: "Invoice template must be CLASSIC, MODERN, or MINIMAL.",
 };
 
 async function updateBusiness(req, res) {

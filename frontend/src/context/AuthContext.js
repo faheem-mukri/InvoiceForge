@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { authApi } from '@/lib/api';
 
@@ -39,13 +39,23 @@ export function AuthProvider({ children }) {
   }, []);
 
   // Called by the login/register pages after the API has set the auth cookies.
-  function login(userData) {
-    setUser(userData || null);
-    setAuthed(true);
-    router.push('/dashboard');
-  }
+  const login = useCallback(
+    (userData) => {
+      setUser(userData || null);
+      setAuthed(true);
+      // Hydrate full profile (including role) if login returned only { userId }.
+      if (!userData?.role) {
+        authApi
+          .me()
+          .then((res) => setUser(res.data))
+          .catch(() => {});
+      }
+      router.push('/dashboard');
+    },
+    [router]
+  );
 
-  async function logout() {
+  const logout = useCallback(async () => {
     try {
       await authApi.logout();
     } catch {
@@ -54,17 +64,18 @@ export function AuthProvider({ children }) {
     setUser(null);
     setAuthed(false);
     router.push('/login');
-  }
+  }, [router]);
 
   // `token` is a sentinel kept for backward compatibility: pages use it only as
   // an "is authenticated" flag. The real credential lives in an httpOnly cookie.
   const token = authed ? 'cookie' : null;
 
-  return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout }}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ user, token, loading, login, logout }),
+    [user, token, loading, login, logout]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

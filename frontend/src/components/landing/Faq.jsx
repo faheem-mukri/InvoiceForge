@@ -2,42 +2,64 @@
 
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-
-const ITEMS = [
-  { q: 'Is InvoiceForge free?', a: 'Yes — InvoiceForge is free during beta. You can create unlimited invoices, send them, and accept payments at no cost.' },
-  { q: 'Can I create invoices without an account?', a: 'Absolutely. Use the guest invoice generator to create and download a professional PDF instantly, no sign-up required.' },
-  { q: 'Can I download PDFs?', a: 'Every invoice can be downloaded as a clean, professional PDF, and it is also attached automatically when you email a client.' },
-  { q: 'Can I send invoices by email?', a: 'Yes. Sending an invoice emails your client the PDF, with a secure "Pay Now" link for online (Stripe) payments.' },
-  { q: 'Does InvoiceForge support UPI?', a: 'Yes. Save your UPI ID once in Payment Settings and it is attached to invoices automatically when you choose UPI.' },
-  { q: 'Can I accept Stripe payments?', a: 'Yes. Customers can pay by card through Stripe Checkout, and the invoice is marked Paid automatically once payment succeeds.' },
-  { q: 'Can I customize invoices?', a: 'You can set your business details, logo info, currency, tax, discounts, notes, and terms — they flow onto every invoice.' },
-  { q: 'Will more payment providers be added?', a: 'The payment layer is provider-agnostic. Stripe is supported today; providers like Razorpay, PayPal, and others can be added without changing your invoices.' },
-];
+import { cn } from '@/lib/utils';
+import { FAQ_ITEMS } from '@/components/landing/faqData';
 
 export default function Faq() {
   const [open, setOpen] = useState(0);
 
   return (
-    <div className="max-w-3xl mx-auto divide-y divide-gray-100 dark:divide-slate-800 border-y border-gray-100 dark:border-slate-800">
-      {ITEMS.map((item, i) => {
+    <div className="divide-y divide-border border-y border-border">
+      {FAQ_ITEMS.map((item, i) => {
         const isOpen = open === i;
+        const buttonId = `faq-trigger-${i}`;
+        const panelId = `faq-panel-${i}`;
+
         return (
-          <div key={item.q}>
+          <div
+            key={item.q}
+            className={cn(
+              'transition-colors border-l-2 motion-reduce:transition-none',
+              isOpen
+                ? 'border-l-primary bg-primary/[0.03]'
+                : 'border-l-transparent'
+            )}
+          >
             <button
+              id={buttonId}
+              type="button"
               onClick={() => setOpen(isOpen ? -1 : i)}
-              className="w-full flex items-center justify-between gap-4 py-5 text-left focus-visible:ring-2 focus-visible:ring-blue-500 outline-none rounded-lg"
+              className="w-full flex items-center justify-between gap-4 px-4 sm:px-5 py-4 sm:py-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-expanded={isOpen}
+              aria-controls={panelId}
             >
-              <span className="font-medium text-gray-900 dark:text-white">{item.q}</span>
+              <span className="text-sm sm:text-[15px] font-medium text-foreground">
+                {item.q}
+              </span>
               <ChevronDown
-                size={18}
-                className={`shrink-0 text-gray-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                size={16}
+                aria-hidden="true"
+                className={cn(
+                  'shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none',
+                  isOpen && 'rotate-180 text-primary'
+                )}
               />
             </button>
+
             <div
-              className={`overflow-hidden transition-all duration-300 ${isOpen ? 'max-h-40 pb-5' : 'max-h-0'}`}
+              id={panelId}
+              role="region"
+              aria-labelledby={buttonId}
+              className={cn(
+                'grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none',
+                isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+              )}
             >
-              <p className="text-sm text-gray-500 dark:text-gray-400 leading-relaxed">{item.a}</p>
+              <div className="overflow-hidden">
+                <p className="px-4 sm:px-5 pb-5 text-sm text-muted-foreground leading-relaxed">
+                  {item.a}
+                </p>
+              </div>
             </div>
           </div>
         );

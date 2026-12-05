@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { Eye, Save } from 'lucide-react';
 
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
@@ -15,14 +17,22 @@ import Input from '@/components/ui/Input';
 import Select from '@/components/ui/Select';
 import Textarea from '@/components/ui/Textarea';
 import Button from '@/components/ui/Button';
-import Badge from '@/components/ui/Badge';
 import Spinner from '@/components/ui/Spinner';
 import Modal from '@/components/ui/Modal';
-import InvoicePreview from '@/components/invoice/InvoicePreview';
+import DatePicker from '@/components/ui/DatePicker';
+import LineItemsSection from '@/components/invoice/LineItemsSection';
+import PricingSummaryPanel from '@/components/invoice/PricingSummaryPanel';
 
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR'];
-const inputClass =
-  'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all';
+const InvoicePreview = dynamic(() => import('@/components/invoice/InvoicePreview'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-12 flex justify-center">
+      <Spinner size={24} />
+    </div>
+  ),
+});
+
+import { SUPPORTED_CURRENCIES } from '@/lib/regions';
 
 function centsToInput(cents) {
   if (cents == null) return '';
@@ -32,6 +42,20 @@ function centsToInput(cents) {
 function blankItem() {
   return { description: '', quantity: '1', unit: '', unitPrice: '' };
 }
+
+function addDaysToIso(baseIso, days) {
+  const start = baseIso ? new Date(`${String(baseIso).slice(0, 10)}T00:00:00.000Z`) : new Date();
+  if (Number.isNaN(start.getTime())) return '';
+  start.setUTCDate(start.getUTCDate() + days);
+  return start.toISOString().slice(0, 10);
+}
+
+const DUE_PRESETS = [
+  { label: 'Same day', days: 0, term: 'Due on receipt' },
+  { label: 'Net 7', days: 7, term: 'Net 7' },
+  { label: 'Net 15', days: 15, term: 'Net 15' },
+  { label: 'Net 30', days: 30, term: 'Net 30' },
+];
 
 // `initial` is a normalized invoice object (edit mode) or null (create mode).
 export default function InvoiceEditor({ mode = 'create', invoiceId, initial = null }) {
@@ -89,7 +113,8 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
   const [notes, setNotes] = useState(initial?.notes || '');
   const [terms, setTerms] = useState(initial?.terms || '');
 
-  const [submitting, setSubmitting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submittingMode, setSubmittingMode] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
 
   // ── load business defaults + clients ──
@@ -101,18 +126,25 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
           businessApi.get(token),
           clientApi.list(token, { limit: 100 }),
           paymentSettingsApi.get(token),
-          productApi.list(token, { activeOnly: 'true' }),
+          productApi.list(token, { activeOnly: 'true', limit: 200 }),
         ]);
         setBusiness(b.data);
         setClients(c.data.clients || []);
         setPaySettings(ps.data);
-        setProducts(pr.data || []);
+        setProducts(Array.isArray(pr.data) ? pr.data : (pr.data?.products || []));
         if (mode === 'create') {
           if (!currency || currency === 'USD') setCurrency(b.data.default_currency || 'USD');
           if (!paymentMethod && ps.data?.default_method) {
             setPaymentMethod(ps.data.default_method);
           }
           if (!issueDate) setIssueDate(new Date().toISOString().slice(0, 10));
+          if (b.data?.default_tax_type && b.data.default_tax_type !== 'NONE') {
+            setTaxType(b.data.default_tax_type);
+            if (b.data.default_tax_rate) setTaxRate(String(b.data.default_tax_rate));
+          }
+          if (!paymentTerms && b.data?.default_payment_terms) setPaymentTerms(b.data.default_payment_terms);
+          if (!notes && b.data?.default_notes) setNotes(b.data.default_notes);
+          if (!terms && b.data?.default_terms) setTerms(b.data.default_terms);
           setReady(true);
         }
       } catch (err) {
@@ -123,16 +155,28 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, token]);
 
-  // Methods the user enabled in Payment Settings.
   const enabledMethods = useMemo(() => {
     const s = paySettings;
     if (!s) return [];
     const list = [];
     if (s.cash_enabled) list.push({ value: 'CASH', label: 'Cash' });
     if (s.bank_enabled) list.push({ value: 'BANK_TRANSFER', label: 'Bank Transfer' });
-    if (s.upi_enabled) list.push({ value: 'UPI', label: 'UPI' });
-    if (s.stripe_enabled && s.stripe_connection_status === 'CONNECTED') {
-      list.push({ value: 'ONLINE', label: 'Online Payment (Stripe)' });
+    if (s.upi_enabled) list.push({ value: 'UPI', label: 'UPI (with QR)' });
+    if ((s.stripe_enabled && s.stripe_connection_status === 'CONNECTED') || s.default_method === 'ONLINE') {
+      list.push({
+        value: 'ONLINE',
+        label:
+          s.stripe_connection_status === 'CONNECTED'
+            ? 'Stripe'
+            : 'Stripe — Connect in Settings',
+      });
+    }
+    if (s.paypal_enabled) list.push({ value: 'PAYPAL', label: 'PayPal' });
+    if (s.wise_enabled) list.push({ value: 'WISE', label: 'Wise' });
+    if (s.razorpay_enabled) list.push({ value: 'RAZORPAY', label: 'Razorpay' });
+    if (s.cheque_enabled) list.push({ value: 'CHEQUE', label: 'Cheque' });
+    if (s.custom_link_enabled) {
+      list.push({ value: 'PAYMENT_LINK', label: s.custom_link_label || 'Custom Payment Link' });
     }
     return list;
   }, [paySettings]);
@@ -148,35 +192,59 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
       setClientPhone(c.phone || '');
       setBillingAddress(c.billing_address || '');
       setShippingAddress(c.shipping_address || '');
+      setFieldErrors((prev) => ({ ...prev, clientName: undefined }));
     }
   }
 
-  function updateItem(i, field, value) {
+  const updateItem = useCallback((i, field, value) => {
     setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, [field]: value } : it)));
-  }
-  // Append a line item pre-filled from the saved catalog, so users don't
-  // retype the same products/services on every invoice.
+    setFieldErrors((prev) => {
+      if (!prev[`item-${i}`]) return prev;
+      const next = { ...prev };
+      delete next[`item-${i}`];
+      return next;
+    });
+  }, []);
+
+  const duplicateItem = useCallback((i) => {
+    setItems((prev) => {
+      const next = [...prev];
+      next.splice(i + 1, 0, { ...prev[i] });
+      return next;
+    });
+  }, []);
+
+  const moveItem = useCallback((i, delta) => {
+    setItems((prev) => {
+      const target = i + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(i, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  }, []);
+
   function addFromCatalog(productId) {
     if (!productId) return;
     const p = products.find((x) => x.id === productId);
     if (!p) return;
 
     setItems((prev) => {
-      const next = [...prev, {
-        description: p.description?.trim() || p.name,
-        quantity: '1',
-        unit: p.unit || '',
-        unitPrice: p.unit_price != null ? (p.unit_price / 100).toString() : '',
-      }];
-      // If the only existing row is still untouched, replace it instead of
-      // leaving an empty line behind.
+      const next = [
+        ...prev,
+        {
+          description: p.description?.trim() || p.name,
+          quantity: '1',
+          unit: p.unit || '',
+          unitPrice: p.unit_price != null ? (p.unit_price / 100).toString() : '',
+        },
+      ];
       const first = prev[0];
-      const firstIsBlank =
-        prev.length === 1 && !first.description && !first.unitPrice;
+      const firstIsBlank = prev.length === 1 && !first.description && !first.unitPrice;
       return firstIsBlank ? next.slice(1) : next;
     });
 
-    // Adopt the item's tax rate if the invoice has none set yet.
     if (Number(p.tax_rate) > 0 && !taxRate) {
       setTaxRate(String(p.tax_rate));
       if (taxType === 'NONE') setTaxType('CUSTOM');
@@ -186,11 +254,11 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
   function addItem() {
     setItems((prev) => [...prev, blankItem()]);
   }
-  function removeItem(i) {
-    setItems((prev) => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== i)));
-  }
 
-  // ── live totals ──
+  const removeItem = useCallback((i) => {
+    setItems((prev) => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== i)));
+  }, []);
+
   const isProduct = type === 'PRODUCT';
   const totals = useMemo(() => {
     const itemsCents = items.map((it) => ({
@@ -208,7 +276,6 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
     });
   }, [items, discountType, discountValue, taxType, taxRate, shipping, handling, isProduct]);
 
-  // Data for the live document preview (mirrors what will be saved/printed).
   const previewData = useMemo(() => ({
     business,
     meta: {
@@ -252,19 +319,35 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
     taxRate,
     notes,
     terms,
-    paymentDetails:
-      paymentMethod === 'BANK_TRANSFER' && paySettings
-        ? {
-            bank_name: paySettings.bank_name,
-            account_holder_name: paySettings.account_holder_name,
-            account_number: paySettings.account_number,
-            ifsc_swift_code: paySettings.ifsc_swift_code,
-            branch_name: paySettings.branch_name,
-            account_type: paySettings.account_type,
-          }
-        : paymentMethod === 'UPI' && paySettings
-        ? { upi_id: paySettings.upi_id, upi_merchant_name: paySettings.upi_merchant_name }
-        : null,
+    paymentDetails: !paySettings
+      ? null
+      : paymentMethod === 'BANK_TRANSFER'
+      ? {
+          bank_name: paySettings.bank_name,
+          account_holder_name: paySettings.account_holder_name,
+          account_number: paySettings.account_number,
+          ifsc_swift_code: paySettings.ifsc_swift_code,
+          branch_name: paySettings.branch_name,
+          account_type: paySettings.account_type,
+        }
+      : paymentMethod === 'UPI'
+      ? { upi_id: paySettings.upi_id, upi_merchant_name: paySettings.upi_merchant_name }
+      : paymentMethod === 'PAYPAL'
+      ? { paypal_email: paySettings.paypal_email, paypal_link: paySettings.paypal_link }
+      : paymentMethod === 'WISE'
+      ? {
+          wise_account_holder: paySettings.wise_account_holder,
+          wise_email: paySettings.wise_email,
+          wise_iban: paySettings.wise_iban,
+          wise_routing: paySettings.wise_routing,
+        }
+      : paymentMethod === 'RAZORPAY'
+      ? { razorpay_payment_link: paySettings.razorpay_payment_link }
+      : paymentMethod === 'CHEQUE'
+      ? { cheque_payable_to: paySettings.cheque_payable_to }
+      : paymentMethod === 'PAYMENT_LINK'
+      ? { custom_link_label: paySettings.custom_link_label, custom_link_url: paySettings.custom_link_url }
+      : null,
   }), [
     business, invoiceNumber, type, initial, issueDate, dueDate, paymentMethod, paymentTerms,
     clientName, clientCompany, clientEmail, clientPhone, billingAddress, shippingAddress,
@@ -273,20 +356,35 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
   ]);
 
   function validate() {
-    if (!clientName.trim()) return 'Client name is required.';
-    if (items.length === 0) return 'Add at least one line item.';
-    for (let i = 0; i < items.length; i++) {
-      if (!items[i].description.trim()) return `Item ${i + 1}: description is required.`;
-      if ((parseInt(items[i].quantity, 10) || 0) <= 0) return `Item ${i + 1}: quantity must be greater than 0.`;
+    const errors = {};
+    let firstMessage = null;
+
+    if (!clientName.trim()) {
+      errors.clientName = 'Client name is required.';
+      firstMessage = firstMessage || errors.clientName;
     }
     if (issueDate && dueDate && new Date(dueDate) < new Date(issueDate)) {
-      return 'Due date cannot be earlier than the issue date.';
+      errors.dueDate = 'Due date cannot be earlier than issue date.';
+      firstMessage = firstMessage || errors.dueDate;
     }
-    return null;
+    if (items.length === 0) {
+      firstMessage = firstMessage || 'Add at least one line item.';
+    }
+    items.forEach((item, i) => {
+      if (!item.description.trim()) {
+        errors[`item-${i}`] = 'Description is required.';
+        firstMessage = firstMessage || `Item ${i + 1}: description is required.`;
+      } else if ((parseInt(item.quantity, 10) || 0) <= 0) {
+        errors[`item-${i}`] = 'Quantity must be greater than 0.';
+        firstMessage = firstMessage || `Item ${i + 1}: quantity must be greater than 0.`;
+      }
+    });
+
+    setFieldErrors(errors);
+    return firstMessage;
   }
 
-  async function handleSubmit(e) {
-    e.preventDefault();
+  async function submitInvoice(shouldSend = false) {
     const err = validate();
     if (err) {
       toast.error(err);
@@ -325,23 +423,49 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
       })),
     };
 
-    setSubmitting(true);
+    setSubmittingMode(shouldSend ? 'send' : 'save');
     try {
+      let targetId = invoiceId;
       if (mode === 'edit') {
         await invoiceApi.update(token, invoiceId, payload);
-        toast.success('Invoice updated.');
-        router.push(`/invoices/${invoiceId}`);
       } else {
         const res = await invoiceApi.create(token, payload);
-        toast.success('Invoice created.');
-        router.push(`/invoices/${res.data.invoiceId}`);
+        targetId = res.data.invoiceId;
       }
+
+      if (shouldSend) {
+        const sendRes = await invoiceApi.send(token, targetId);
+        if (sendRes?.data?.emailed) {
+          toast.success('Invoice saved and emailed to the client.');
+        } else {
+          toast.success('Invoice marked Sent (email delivery unavailable or no server SMTP).');
+        }
+      } else {
+        toast.success(mode === 'edit' ? 'Invoice updated.' : 'Invoice draft created.');
+      }
+
+      router.push(`/invoices/${targetId}`);
     } catch (e2) {
       if (e2.status === 401) router.replace('/login');
-      else if (e2.code === 'DUPLICATE_INVOICE_NUMBER') toast.error('That invoice number is already in use.');
-      else toast.error(e2.message || 'Could not save the invoice.');
+      else if (e2.code === 'DUPLICATE_INVOICE_NUMBER') {
+        setFieldErrors((p) => ({ ...p, invoiceNumber: 'This invoice number is already in use.' }));
+        toast.error('That invoice number is already in use.');
+      } else {
+        toast.error(e2.message || 'Could not save the invoice.');
+      }
     } finally {
-      setSubmitting(false);
+      setSubmittingMode(null);
+    }
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    submitInvoice(false);
+  }
+
+  function preventEnterSubmit(e) {
+    if (e.key === 'Enter' && e.target?.tagName === 'INPUT') {
+      e.preventDefault();
     }
   }
 
@@ -355,262 +479,418 @@ export default function InvoiceEditor({ mode = 'create', invoiceId, initial = nu
 
   return (
     <>
-    <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      {/* ── Form column ── */}
-      <div className="lg:col-span-2 space-y-6">
-        {/* Invoice details */}
-        <Card className="space-y-5">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Invoice Details</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Select label="Invoice Type" value={type} onChange={(e) => setType(e.target.value)}
-              options={[{ value: 'SERVICE', label: 'Service' }, { value: 'PRODUCT', label: 'Product' }]} />
-            <Input label="Invoice Number" value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} placeholder="Auto-generated" />
-            <Select label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)}
-              options={CURRENCIES.map((c) => ({ value: c, label: c }))} />
-            <div />
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Issue Date</label>
-              <input type="date" className={inputClass} value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Due Date</label>
-              <input type="date" className={inputClass} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-            </div>
-          </div>
-        </Card>
-
-        {/* Business (auto-filled) */}
-        <Card className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">From</h2>
-            <Link href="/settings" className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400">Edit business profile</Link>
-          </div>
-          {business && business.business_name ? (
-            <div className="text-sm text-gray-600 dark:text-gray-300">
-              <p className="font-medium text-gray-900 dark:text-white">{business.business_name}</p>
-              {business.business_email && <p>{business.business_email}</p>}
-              {business.business_phone && <p>{business.business_phone}</p>}
-              {business.business_address && <p className="whitespace-pre-line">{business.business_address}</p>}
-            </div>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              No business details yet. <Link href="/settings" className="text-blue-600 dark:text-blue-400">Add them in Settings</Link> to show them on invoices.
-            </p>
-          )}
-        </Card>
-
-        {/* Client */}
-        <Card className="space-y-4">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Bill To</h2>
-          {clients.length > 0 && (
-            <Select
-              label="Select a saved client (optional)"
-              value={clientId}
-              onChange={(e) => selectClient(e.target.value)}
-              options={[{ value: '', label: 'Enter manually…' }, ...clients.map((c) => ({ value: c.id, label: c.company_name ? `${c.client_name} — ${c.company_name}` : c.client_name }))]}
-            />
-          )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input label="Client Name" value={clientName} onChange={(e) => { setClientName(e.target.value); setClientId(''); }} required />
-            <Input label="Company" value={clientCompany} onChange={(e) => setClientCompany(e.target.value)} />
-            <Input label="Email" type="email" value={clientEmail} onChange={(e) => setClientEmail(e.target.value)} />
-            <Input label="Phone" value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} />
-          </div>
-          <Textarea label="Billing Address" value={billingAddress} onChange={(e) => setBillingAddress(e.target.value)} rows={2} />
-          {type === 'PRODUCT' && (
-            <Textarea label="Shipping Address" value={shippingAddress} onChange={(e) => setShippingAddress(e.target.value)} rows={2} />
-          )}
-        </Card>
-
-        {/* Items */}
-        <Card className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Items</h2>
-            <div className="flex items-center gap-3">
-              {products.length > 0 && (
-                <select
-                  aria-label="Add a saved product or service"
-                  value=""
+      <form onSubmit={handleSubmit} onKeyDown={preventEnterSubmit} noValidate>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* ── Main Editor Column ── */}
+        <div className="lg:col-span-2 space-y-5">
+          {/* 1. Document Meta + Parties */}
+          <Card className="space-y-6">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground mb-4">Invoice Details</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Select
+                  label="Type"
+                  value={type}
+                  onChange={(e) => setType(e.target.value)}
+                  options={[
+                    { value: 'SERVICE', label: 'Service' },
+                    { value: 'PRODUCT', label: 'Product' },
+                  ]}
+                />
+                <Input
+                  label="Invoice Number"
+                  value={invoiceNumber}
+                  error={fieldErrors.invoiceNumber}
                   onChange={(e) => {
-                    addFromCatalog(e.target.value);
-                    e.target.value = '';
+                    setInvoiceNumber(e.target.value);
+                    setFieldErrors((p) => ({ ...p, invoiceNumber: undefined }));
                   }}
-                  className="text-sm rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-200 px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="">Add from catalog…</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                      {p.unit_price != null ? ` — ${formatMoney(p.unit_price, p.currency)}` : ''}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button type="button" onClick={addItem} className="text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400">+ Add item</button>
-            </div>
-          </div>
-          {products.length === 0 && (
-            <p className="text-xs text-gray-400 dark:text-gray-500">
-              Tip: save items in <Link href="/products" className="text-blue-600 dark:text-blue-400">Products &amp; Services</Link> to reuse them here.
-            </p>
-          )}
-          <div className="space-y-3">
-            {items.map((item, i) => (
-              <div key={i} className="grid grid-cols-12 gap-2 items-start border-b border-gray-100 dark:border-slate-800 pb-3 last:border-0 last:pb-0">
-                <div className="col-span-12 sm:col-span-5">
-                  <input className={inputClass} placeholder="Description" value={item.description} onChange={(e) => updateItem(i, 'description', e.target.value)} />
-                </div>
-                <div className="col-span-3 sm:col-span-2">
-                  <input type="number" min="1" step="1" className={inputClass} placeholder="Qty" value={item.quantity} onChange={(e) => updateItem(i, 'quantity', e.target.value)} />
-                </div>
-                <div className="col-span-3 sm:col-span-2">
-                  <input className={inputClass} placeholder="Unit" value={item.unit} onChange={(e) => updateItem(i, 'unit', e.target.value)} />
-                </div>
-                <div className="col-span-4 sm:col-span-2">
-                  <input type="number" min="0" step="0.01" className={inputClass} placeholder={`Price`} value={item.unitPrice} onChange={(e) => updateItem(i, 'unitPrice', e.target.value)} />
-                </div>
-                <div className="col-span-2 sm:col-span-1 flex justify-end pt-2">
-                  <button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="text-gray-400 hover:text-red-600 disabled:opacity-30 disabled:cursor-not-allowed" title="Remove">
-                    ✕
-                  </button>
+                  placeholder="Auto-generated"
+                />
+                <Select
+                  label="Currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  options={SUPPORTED_CURRENCIES.map((c) => ({ value: c, label: c }))}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+                <DatePicker label="Issue Date" value={issueDate} onChange={setIssueDate} />
+                <div className="space-y-1.5">
+                  <DatePicker
+                    label="Due Date"
+                    value={dueDate}
+                    error={fieldErrors.dueDate}
+                    onChange={(val) => {
+                      setDueDate(val);
+                      setFieldErrors((p) => ({ ...p, dueDate: undefined }));
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {DUE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setDueDate(addDaysToIso(issueDate, preset.days));
+                          setPaymentTerms(preset.term);
+                          setFieldErrors((p) => ({ ...p, dueDate: undefined }));
+                        }}
+                        className="px-2 py-0.5 rounded border border-border bg-muted/40 hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-            ))}
-          </div>
-        </Card>
-
-        {/* Pricing & Tax */}
-        <Card className="space-y-4">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Pricing &amp; Tax</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Select label="Discount Type" value={discountType} onChange={(e) => setDiscountType(e.target.value)}
-              options={[{ value: 'NONE', label: 'No discount' }, { value: 'PERCENTAGE', label: 'Percentage (%)' }, { value: 'FIXED', label: `Fixed (${currency})` }]} />
-            <Input label={discountType === 'PERCENTAGE' ? 'Discount %' : `Discount (${currency})`} type="number" min="0" step="0.01" value={discountValue} onChange={(e) => setDiscountValue(e.target.value)} disabled={discountType === 'NONE'} />
-            <Select label="Tax Type" value={taxType} onChange={(e) => setTaxType(e.target.value)}
-              options={[{ value: 'NONE', label: 'No tax' }, { value: 'GST', label: 'GST' }, { value: 'VAT', label: 'VAT' }, { value: 'SALES', label: 'Sales Tax' }, { value: 'CUSTOM', label: 'Custom' }]} />
-            <Input label="Tax Rate %" type="number" min="0" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} disabled={taxType === 'NONE'} />
-            {isProduct && (
-              <>
-                <Input label={`Shipping (${currency})`} type="number" min="0" step="0.01" value={shipping} onChange={(e) => setShipping(e.target.value)} />
-                <Input label={`Handling (${currency})`} type="number" min="0" step="0.01" value={handling} onChange={(e) => setHandling(e.target.value)} />
-              </>
-            )}
-          </div>
-        </Card>
-
-        {/* Payment */}
-        <Card className="space-y-4">
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Payment</h2>
-          {enabledMethods.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              No payment methods enabled.{' '}
-              <Link href="/settings" className="text-blue-600 dark:text-blue-400">Enable methods in Payment Settings</Link>.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Select
-                label="Payment Method"
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-                options={[{ value: '', label: 'Not specified' }, ...enabledMethods]}
-              />
-              <Input label="Payment Terms" value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="e.g. Net 15" />
-            </div>
-          )}
-
-          {/* Read-only preview of the saved details that will be attached */}
-          {paymentMethod === 'BANK_TRANSFER' && paySettings && (
-            <div className="rounded-lg bg-gray-50 dark:bg-slate-800/60 p-3 text-xs text-gray-600 dark:text-gray-300 space-y-0.5">
-              <p className="font-medium text-gray-700 dark:text-gray-200">Saved bank details (attached automatically):</p>
-              <p>{paySettings.bank_name || '—'} · {paySettings.account_holder_name || '—'}</p>
-              <p>A/C: {paySettings.account_number || '—'} · {paySettings.ifsc_swift_code || '—'}</p>
-              <Link href="/settings" className="text-blue-600 dark:text-blue-400">Edit in Payment Settings</Link>
-            </div>
-          )}
-          {paymentMethod === 'UPI' && paySettings && (
-            <div className="rounded-lg bg-gray-50 dark:bg-slate-800/60 p-3 text-xs text-gray-600 dark:text-gray-300 space-y-0.5">
-              <p className="font-medium text-gray-700 dark:text-gray-200">Saved UPI details (attached automatically):</p>
-              <p>{paySettings.upi_id || '—'}{paySettings.upi_merchant_name ? ` · ${paySettings.upi_merchant_name}` : ''}</p>
-              <Link href="/settings" className="text-blue-600 dark:text-blue-400">Edit in Payment Settings</Link>
-            </div>
-          )}
-          {paymentMethod === 'ONLINE' && (
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              The customer will get a secure &quot;Pay Now&quot; link in the invoice email (Stripe).
-            </p>
-          )}
-        </Card>
-
-        {/* Notes & Terms */}
-        <Card className="space-y-4">
-          <Textarea label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Thank you for your business." />
-          <Textarea label="Terms & Conditions" value={terms} onChange={(e) => setTerms(e.target.value)} rows={2} placeholder="Late payments may incur additional charges." />
-        </Card>
-      </div>
-
-      {/* ── Live summary ── */}
-      <div className="lg:col-span-1">
-        <div className="lg:sticky lg:top-4 space-y-4">
-          <Card className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Summary</h2>
-              <Badge status={initial?.status || 'DRAFT'} />
             </div>
 
-            <div className="space-y-2 text-sm border-t border-gray-100 dark:border-slate-800 pt-3">
-              <Row label="Subtotal" value={formatMoney(totals.subtotal, currency)} />
-              {totals.discountAmount > 0 && <Row label="Discount" value={`-${formatMoney(totals.discountAmount, currency)}`} />}
-              {totals.taxAmount > 0 && <Row label={taxType !== 'NONE' ? `${taxType} (${taxRate || 0}%)` : 'Tax'} value={formatMoney(totals.taxAmount, currency)} />}
-              {toMinorUnits(shipping) > 0 && <Row label="Shipping" value={formatMoney(toMinorUnits(shipping), currency)} />}
-              {toMinorUnits(handling) > 0 && <Row label="Handling" value={formatMoney(toMinorUnits(handling), currency)} />}
+            <div className="border-t border-border pt-5 grid grid-cols-1 md:grid-cols-3 gap-5">
+              {/* From summary */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">From</span>
+                  <Link href="/settings?tab=business" className="text-xs text-primary hover:underline">
+                    Edit
+                  </Link>
+                </div>
+                {business?.business_name ? (
+                  <div className="rounded-md bg-muted/40 border border-border/70 p-3 text-xs text-muted-foreground space-y-0.5">
+                    <p className="font-medium text-foreground text-sm">{business.business_name}</p>
+                    {business.business_email && <p className="truncate">{business.business_email}</p>}
+                    {business.business_phone && <p>{business.business_phone}</p>}
+                    {business.business_address && (
+                      <p className="whitespace-pre-line line-clamp-3">{business.business_address}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="rounded-md bg-muted/40 border border-dashed border-border p-3 text-xs text-muted-foreground">
+                    No business profile yet.{' '}
+                    <Link href="/settings?tab=business" className="text-primary hover:underline">
+                      Configure in Settings
+                    </Link>
+                  </p>
+                )}
+              </div>
+
+              {/* Bill To */}
+              <div className="md:col-span-2 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Bill To</span>
+                  {clients.length > 0 && (
+                    <Select
+                      aria-label="Select a saved client"
+                      value={clientId}
+                      onChange={(e) => selectClient(e.target.value)}
+                      className="h-8 text-xs w-52"
+                      options={[
+                        { value: '', label: 'Fill from saved clients…' },
+                        ...clients.map((c) => ({
+                          value: c.id,
+                          label: c.company_name ? `${c.client_name} — ${c.company_name}` : c.client_name,
+                        })),
+                      ]}
+                    />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <Input
+                    label="Client Name"
+                    value={clientName}
+                    error={fieldErrors.clientName}
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      setClientId('');
+                      setFieldErrors((p) => ({ ...p, clientName: undefined }));
+                    }}
+                    placeholder="Acme Corp"
+                    required
+                  />
+                  <Input
+                    label="Company"
+                    value={clientCompany}
+                    onChange={(e) => setClientCompany(e.target.value)}
+                    placeholder="Optional"
+                  />
+                  <Input
+                    label="Email"
+                    type="email"
+                    value={clientEmail}
+                    onChange={(e) => setClientEmail(e.target.value)}
+                    placeholder="billing@acme.com"
+                  />
+                  <Input
+                    label="Phone"
+                    value={clientPhone}
+                    onChange={(e) => setClientPhone(e.target.value)}
+                    placeholder="+1 555 0100"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <Textarea
+                    label="Billing Address"
+                    value={billingAddress}
+                    onChange={(e) => setBillingAddress(e.target.value)}
+                    rows={2}
+                  />
+                  {type === 'PRODUCT' && (
+                    <Textarea
+                      label="Shipping Address"
+                      value={shippingAddress}
+                      onChange={(e) => setShippingAddress(e.target.value)}
+                      rows={2}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          {/* 2. Line Items */}
+          <LineItemsSection
+            items={items}
+            products={products}
+            currency={currency}
+            fieldErrors={fieldErrors}
+            onAddFromCatalog={addFromCatalog}
+            onAddItem={addItem}
+            onUpdateItem={updateItem}
+            onMoveItem={moveItem}
+            onDuplicateItem={duplicateItem}
+            onRemoveItem={removeItem}
+          />
+
+          {/* 3. Adjustments, Payment & Notes */}
+          <Card className="space-y-6">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground mb-4">Discounts, Taxes &amp; Shipping</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Select
+                  label="Discount Type"
+                  value={discountType}
+                  onChange={(e) => setDiscountType(e.target.value)}
+                  options={[
+                    { value: 'NONE', label: 'No discount' },
+                    { value: 'PERCENTAGE', label: 'Percentage (%)' },
+                    { value: 'FIXED', label: `Fixed (${currency})` },
+                  ]}
+                />
+                <Input
+                  label={discountType === 'PERCENTAGE' ? 'Discount %' : `Discount (${currency})`}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={discountValue}
+                  onChange={(e) => setDiscountValue(e.target.value)}
+                  disabled={discountType === 'NONE'}
+                />
+                <Select
+                  label="Tax Type"
+                  value={taxType}
+                  onChange={(e) => setTaxType(e.target.value)}
+                  options={[
+                    { value: 'NONE', label: 'No tax' },
+                    { value: 'GST', label: 'GST' },
+                    { value: 'VAT', label: 'VAT' },
+                    { value: 'SALES', label: 'Sales Tax' },
+                    { value: 'CUSTOM', label: 'Custom' },
+                  ]}
+                />
+                <Input
+                  label="Tax Rate %"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={taxRate}
+                  onChange={(e) => setTaxRate(e.target.value)}
+                  disabled={taxType === 'NONE'}
+                />
+                {isProduct && (
+                  <>
+                    <Input
+                      label={`Shipping (${currency})`}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={shipping}
+                      onChange={(e) => setShipping(e.target.value)}
+                    />
+                    <Input
+                      label={`Handling (${currency})`}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={handling}
+                      onChange={(e) => setHandling(e.target.value)}
+                    />
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="flex justify-between font-semibold text-gray-900 dark:text-white text-base border-t border-gray-100 dark:border-slate-800 pt-3">
-              <span>Total</span>
-              <span className="tabular-nums">{formatMoney(totals.total, currency)}</span>
-            </div>
+            <div className="border-t border-border pt-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-foreground">Payment &amp; Terms</h2>
+                <Link href="/settings?tab=payments" className="text-xs text-primary hover:underline">
+                  Configure methods
+                </Link>
+              </div>
 
-            <div className="text-xs text-gray-400 dark:text-gray-500 space-y-1 border-t border-gray-100 dark:border-slate-800 pt-3">
-              <div className="flex justify-between"><span>Due date</span><span>{dueDate || '—'}</span></div>
-              <div className="flex justify-between"><span>Method</span><span>{paymentMethod ? paymentMethod.replace('_', ' ') : '—'}</span></div>
-            </div>
+              {enabledMethods.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No payment methods enabled.{' '}
+                  <Link href="/settings?tab=payments" className="text-primary hover:underline">
+                    Enable methods in Payment Settings
+                  </Link>
+                  .
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Select
+                    label="Payment Method"
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    options={[{ value: '', label: 'Not specified' }, ...enabledMethods]}
+                  />
+                  <Input
+                    label="Payment Terms"
+                    value={paymentTerms}
+                    onChange={(e) => setPaymentTerms(e.target.value)}
+                    placeholder="e.g. Net 15"
+                  />
+                </div>
+              )}
 
-            <div className="space-y-2 pt-2">
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? <span className="flex items-center gap-2 justify-center"><Spinner size={16} /> Saving…</span> : mode === 'edit' ? 'Save Changes' : 'Save Draft'}
-              </Button>
-              <Button type="button" variant="secondary" className="w-full" onClick={() => setShowPreview(true)}>
-                Preview Invoice
-              </Button>
-              <Link href={mode === 'edit' ? `/invoices/${invoiceId}` : '/invoices'}>
-                <Button type="button" variant="secondary" className="w-full">Cancel</Button>
-              </Link>
+              {paymentMethod === 'BANK_TRANSFER' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Saved bank details (attached automatically):</p>
+                  <p>{paySettings.bank_name || '—'} · {paySettings.account_holder_name || '—'}</p>
+                  <p>A/C: {paySettings.account_number || '—'} · {paySettings.ifsc_swift_code || '—'}</p>
+                </div>
+              )}
+              {paymentMethod === 'UPI' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Saved UPI details (QR embedded automatically):</p>
+                  <p>{paySettings.upi_id || '—'}{paySettings.upi_merchant_name ? ` · ${paySettings.upi_merchant_name}` : ''}</p>
+                </div>
+              )}
+              {paymentMethod === 'ONLINE' && (
+                <p className="text-xs text-muted-foreground">
+                  {paySettings?.stripe_connection_status === 'CONNECTED'
+                    ? 'Stripe is selected for this invoice. Once sent, you can initiate or verify checkout from the authenticated invoice view.'
+                    : 'Stripe is set as your default mode, but your Stripe account is not connected yet. Connect it in Settings → Payment Methods.'}
+                </p>
+              )}
+              {paymentMethod === 'PAYPAL' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Saved PayPal details:</p>
+                  <p>{paySettings.paypal_email || paySettings.paypal_link || 'Connected PayPal account'}</p>
+                </div>
+              )}
+              {paymentMethod === 'WISE' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Saved Wise details:</p>
+                  <p>{paySettings.wise_account_holder || '—'} · {paySettings.wise_iban || paySettings.wise_email || '—'}</p>
+                </div>
+              )}
+              {paymentMethod === 'RAZORPAY' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Razorpay Checkout:</p>
+                  <p>{paySettings.razorpay_connection_status === 'CONNECTED' ? 'Connected account (live checkout links)' : (paySettings.razorpay_payment_link || '—')}</p>
+                </div>
+              )}
+              {paymentMethod === 'CHEQUE' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">Cheque payable to:</p>
+                  <p>{paySettings.cheque_payable_to || '—'}</p>
+                </div>
+              )}
+              {paymentMethod === 'PAYMENT_LINK' && paySettings && (
+                <div className="rounded-md bg-muted/40 border border-border p-3 text-xs text-muted-foreground space-y-0.5">
+                  <p className="font-medium text-foreground">{paySettings.custom_link_label || 'Payment Link'}:</p>
+                  <p>{paySettings.custom_link_url || '—'}</p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <Textarea
+                  label="Notes"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  rows={2}
+                  placeholder="Thank you for your business."
+                />
+                <Textarea
+                  label="Terms & Conditions"
+                  value={terms}
+                  onChange={(e) => setTerms(e.target.value)}
+                  rows={2}
+                  placeholder="Late payments may incur additional charges."
+                />
+              </div>
             </div>
           </Card>
         </div>
-      </div>
-    </form>
 
-    <Modal
-      open={showPreview}
-      onClose={() => setShowPreview(false)}
-      title="Invoice Preview"
-      size="3xl"
-      footer={<Button type="button" onClick={() => setShowPreview(false)}>Close</Button>}
-    >
-      <div className="-mx-2">
-        <InvoicePreview {...previewData} />
+        {/* ── Sticky Live Summary ── */}
+        <PricingSummaryPanel
+          mode={mode}
+          invoiceId={invoiceId}
+          status={initial?.status || 'DRAFT'}
+          totals={totals}
+          currency={currency}
+          taxType={taxType}
+          taxRate={taxRate}
+          shipping={shipping}
+          handling={handling}
+          dueDate={dueDate}
+          paymentMethod={paymentMethod}
+          canSaveAndSend={Boolean(clientEmail.trim())}
+          submittingMode={submittingMode}
+          onPreview={() => setShowPreview(true)}
+          onSaveAndSend={() => submitInvoice(true)}
+        />
       </div>
-    </Modal>
+
+      {/* Sticky mobile action bar */}
+      <div className="lg:hidden sticky bottom-0 z-20 -mx-4 sm:-mx-6 mt-4 px-4 sm:px-6 py-3 bg-background/95 backdrop-blur border-t border-border flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[11px] text-muted-foreground">Total</p>
+          <p className="text-sm font-semibold text-foreground tabular-nums">
+            {formatMoney(totals.total, currency)}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => setShowPreview(true)} disabled={Boolean(submittingMode)}>
+            <Eye className="h-3.5 w-3.5" /> Preview
+          </Button>
+          <Button type="submit" size="sm" disabled={Boolean(submittingMode)}>
+            {submittingMode === 'save' ? <Spinner size={14} /> : <Save className="h-3.5 w-3.5" />}
+            {mode === 'edit' ? 'Save' : 'Save Draft'}
+          </Button>
+        </div>
+      </div>
+      </form>
+
+      <Modal
+        open={showPreview}
+        onClose={() => setShowPreview(false)}
+        title="Invoice Preview"
+        size="3xl"
+        footer={
+          <Button type="button" onClick={() => setShowPreview(false)}>
+            Close
+          </Button>
+        }
+      >
+        <div className="-mx-2">
+          <InvoicePreview {...previewData} />
+        </div>
+      </Modal>
     </>
-  );
-}
-
-function Row({ label, value }) {
-  return (
-    <div className="flex justify-between text-gray-500 dark:text-gray-400">
-      <span>{label}</span>
-      <span className="tabular-nums">{value}</span>
-    </div>
   );
 }

@@ -24,3 +24,6 @@ _commitmsg.txt
 # Test artifacts
 coverage/
 *.lcov
+
+# Local documentation (excluded from GitHub)
+docs/

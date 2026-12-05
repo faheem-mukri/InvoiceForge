@@ -1,4 +1,5 @@
 const PDFDocument = require('pdfkit');
+const QRCode = require('qrcode');
 const path = require('path');
 
 // Embedded Unicode font (Noto Sans). PDFKit's built-in Helvetica uses WinAnsi
@@ -22,7 +23,31 @@ function fmtDate(value) {
   return new Date(value).toISOString().split('T')[0];
 }
 
-function renderPaymentDetails(doc, invoice) {
+function buildUpiUri(invoice, business) {
+  const details = invoice.payment_details || {};
+  if (invoice.payment_method !== 'UPI' || !details.upi_id) return null;
+  const pa = encodeURIComponent(String(details.upi_id).trim());
+  const pn = encodeURIComponent(
+    String(details.upi_merchant_name || business?.business_name || 'Merchant').trim()
+  );
+  const am = ((invoice.total_amount || 0) / 100).toFixed(2);
+  const cu = encodeURIComponent(invoice.currency || 'INR');
+  const tn = encodeURIComponent(`Invoice ${invoice.invoice_number || ''}`.trim());
+  return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=${cu}&tn=${tn}`;
+}
+
+async function generateUpiQrBuffer(invoice, business) {
+  const uri = buildUpiUri(invoice, business);
+  if (!uri) return null;
+  try {
+    return await QRCode.toBuffer(uri, { type: 'png', width: 140, margin: 1 });
+  } catch (err) {
+    console.error('UPI QR generation failed:', err.message);
+    return null;
+  }
+}
+
+function renderPaymentDetails(doc, invoice, upiQrBuffer = null) {
   const method = invoice.payment_method;
   const details = invoice.payment_details || {};
   if (!method) return;
@@ -38,69 +63,154 @@ function renderPaymentDetails(doc, invoice) {
   } else if (method === 'UPI') {
     if (details.upi_id) lines.push(`UPI ID: ${details.upi_id}`);
     if (details.upi_merchant_name) lines.push(`Merchant: ${details.upi_merchant_name}`);
+  } else if (method === 'PAYPAL') {
+    if (details.paypal_email) lines.push(`PayPal Email: ${details.paypal_email}`);
+    if (details.paypal_link) lines.push(`PayPal Link: ${details.paypal_link}`);
+  } else if (method === 'WISE') {
+    if (details.wise_account_holder) lines.push(`Account Holder: ${details.wise_account_holder}`);
+    if (details.wise_email) lines.push(`Wise Email: ${details.wise_email}`);
+    if (details.wise_iban) lines.push(`IBAN / Account: ${details.wise_iban}`);
+    if (details.wise_routing) lines.push(`Routing / BIC: ${details.wise_routing}`);
+  } else if (method === 'RAZORPAY') {
+    if (details.razorpay_payment_link) lines.push(`Razorpay Link: ${details.razorpay_payment_link}`);
+  } else if (method === 'CHEQUE') {
+    lines.push(details.cheque_payable_to ? `Cheque Payable To: ${details.cheque_payable_to}` : 'Payment Method: Cheque');
+  } else if (method === 'PAYMENT_LINK') {
+    const label = details.custom_link_label || 'Payment Link';
+    if (details.custom_link_url) lines.push(`${label}: ${details.custom_link_url}`);
   } else if (method === 'CASH' || method === 'COD') {
     lines.push('Payment Method: Cash');
   } else if (method === 'ONLINE') {
     lines.push('Payment Method: Online (Pay using the link in your email)');
   }
 
-  if (lines.length === 0) return;
+  if (lines.length === 0 && !upiQrBuffer) return;
 
   doc.moveDown(0.8);
   doc.font(FONT_HEAVY).fontSize(10).fillColor('#111111').text('Payment Details');
   doc.font(FONT_BODY).fillColor('#333333').fontSize(9);
   lines.forEach((l) => doc.text(l));
+  if (upiQrBuffer) {
+    doc.moveDown(0.4);
+    try {
+      doc.image(upiQrBuffer, 50, doc.y, { width: 80, height: 80 });
+      doc.y += 84;
+      doc.fontSize(8).fillColor('#666666').text('Scan with any UPI app to pay', 50);
+    } catch (qrErr) {
+      console.error('UPI QR render failed:', qrErr.message);
+    }
+  }
   doc.fillColor('black');
 }
 
+function resolveBrandAccent(business) {
+  const c = String(business?.brand_color || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#0f172a';
+}
+
+function resolveTemplate(business) {
+  const tpl = String(business?.invoice_template || 'CLASSIC').trim().toUpperCase();
+  return ['CLASSIC', 'MODERN', 'MINIMAL'].includes(tpl) ? tpl : 'CLASSIC';
+}
+
 // Draws the entire invoice onto the given PDFKit document and ends it.
-function renderInvoiceDocument(doc, invoice, items, business) {
+function renderInvoiceDocument(doc, invoice, items, business, upiQrBuffer = null) {
   const currency = invoice.currency;
+  const accent = resolveBrandAccent(business);
+  const template = resolveTemplate(business);
   try {
     // Register and default to the embedded Unicode font.
     doc.registerFont(FONT_BODY, FONT_REGULAR);
     doc.registerFont(FONT_HEAVY, FONT_BOLD);
     doc.font(FONT_BODY);
-    // ===== HEADER =====
-    const headerTop = doc.y; // keep the "INVOICE" title pinned to the top
-    let topY = doc.y;
 
-    // Business logo (stored base64 in the DB). Rendered above the business
-    // details; failures are non-fatal so a bad image never breaks the invoice.
-    if (business && business.logo_data) {
-      try {
-        const buf = Buffer.from(business.logo_data, 'base64');
-        doc.image(buf, 50, topY, { fit: [140, 60], align: 'left' });
-        topY += 70;
-        doc.y = topY;
-      } catch (imgErr) {
-        console.error('Invoice logo could not be rendered:', imgErr.message);
+    if (template === 'MODERN') {
+      // Modern full-width colored header banner
+      doc.rect(0, 0, doc.page.width, 108).fill(accent);
+      doc.fillColor('#ffffff');
+
+      if (business && business.logo_data) {
+        try {
+          const buf = Buffer.from(business.logo_data, 'base64');
+          doc.image(buf, 50, 24, { fit: [120, 48], align: 'left' });
+        } catch (imgErr) {
+          console.error('Invoice logo could not be rendered:', imgErr.message);
+        }
+      }
+
+      const nameY = business && business.logo_data ? 76 : 34;
+      if (business && business.business_name) {
+        doc.fontSize(15).font(FONT_HEAVY).fillColor('#ffffff').text(business.business_name, 50, nameY);
+      }
+
+      doc.fontSize(26).font(FONT_HEAVY).fillColor('#ffffff')
+        .text('INVOICE', 50, 32, { align: 'right' });
+      doc.fontSize(10).font(FONT_BODY).fillColor('#e2e8f0')
+        .text(`#${invoice.invoice_number}`, 50, 64, { align: 'right' });
+
+      doc.fillColor('black');
+      doc.y = 126;
+
+      if (business) {
+        doc.fontSize(9).font(FONT_BODY).fillColor('#555555');
+        const infoParts = [];
+        if (business.business_address) infoParts.push(business.business_address.replace(/\r?\n/g, ', '));
+        if (business.business_email) infoParts.push(business.business_email);
+        if (business.business_phone) infoParts.push(business.business_phone);
+        if (business.gst_number) infoParts.push(`GST/VAT: ${business.gst_number}`);
+        if (infoParts.length > 0) {
+          doc.text(infoParts.join(' · '), 50, doc.y, { width: 320 });
+        }
+        doc.fillColor('black');
+      }
+    } else {
+      if (template === 'CLASSIC') {
+        doc.rect(50, 32, 500, 3).fill(accent);
+        doc.fillColor('black');
+      }
+      // ===== HEADER =====
+      const headerTop = doc.y;
+      let topY = doc.y;
+
+      if (business && business.logo_data) {
+        try {
+          const buf = Buffer.from(business.logo_data, 'base64');
+          doc.image(buf, 50, topY, { fit: [140, 60], align: 'left' });
+          topY += 70;
+          doc.y = topY;
+        } catch (imgErr) {
+          console.error('Invoice logo could not be rendered:', imgErr.message);
+        }
+      }
+
+      if (business && business.business_name) {
+        doc.fontSize(16).font(FONT_HEAVY).fillColor('#111111').text(business.business_name, 50, topY);
+        doc.fontSize(9).font(FONT_BODY).fillColor('#555555');
+        if (business.business_address) doc.text(business.business_address, { width: 250 });
+        if (business.business_email) doc.text(business.business_email);
+        if (business.business_phone) doc.text(business.business_phone);
+        if (business.website) doc.text(business.website);
+        if (business.gst_number) doc.text(`GST/VAT: ${business.gst_number}`);
+        doc.fillColor('black');
+      }
+
+      const leftColumnEnd = doc.y;
+
+      doc.fontSize(template === 'MINIMAL' ? 20 : 26)
+        .font(FONT_HEAVY)
+        .fillColor(template === 'MINIMAL' ? '#111111' : accent)
+        .text(template === 'MINIMAL' ? 'Invoice' : 'INVOICE', 50, headerTop, { align: 'right' });
+      doc.fillColor('black');
+
+      doc.y = Math.max(leftColumnEnd, doc.y);
+
+      if (template === 'MINIMAL') {
+        doc.moveTo(50, doc.y + 8).lineTo(550, doc.y + 8).strokeColor('#e5e7eb').stroke();
+        doc.strokeColor('#000000');
       }
     }
 
-    if (business && business.business_name) {
-      doc.fontSize(16).font(FONT_HEAVY).text(business.business_name, 50, topY);
-      doc.fontSize(9).font(FONT_BODY).fillColor('#555555');
-      if (business.business_address) doc.text(business.business_address, { width: 250 });
-      if (business.business_email) doc.text(business.business_email);
-      if (business.business_phone) doc.text(business.business_phone);
-      if (business.website) doc.text(business.website);
-      if (business.gst_number) doc.text(`GST/VAT: ${business.gst_number}`);
-      doc.fillColor('black');
-    }
-
-    // Bottom of the left-hand (logo + business) column.
-    const leftColumnEnd = doc.y;
-
-    doc.fontSize(26).font(FONT_HEAVY).fillColor('#111111')
-      .text('INVOICE', 50, headerTop, { align: 'right' });
-    doc.fillColor('black');
-
-    // Continue below whichever column is taller so the logo can't overlap the
-    // meta block.
-    doc.y = Math.max(leftColumnEnd, doc.y);
-
-    doc.moveDown(2);
+    doc.moveDown(1.8);
 
     // ===== META =====
     doc.fontSize(10).font(FONT_BODY);
@@ -140,7 +250,8 @@ function renderInvoiceDocument(doc, invoice, items, business) {
     doc.text('Unit', cols.unit, headerY);
     doc.text('Price', cols.price, headerY);
     doc.text('Amount', cols.total, headerY, { width: 60, align: 'right' });
-    doc.moveTo(50, doc.y + 2).lineTo(550, doc.y + 2).strokeColor('#cccccc').stroke();
+    doc.moveTo(50, doc.y + 2).lineTo(550, doc.y + 2).strokeColor(template === 'MINIMAL' ? '#d1d5db' : accent).stroke();
+    doc.strokeColor('#000000');
     doc.moveDown(0.6);
 
     doc.font(FONT_BODY).fontSize(9);
@@ -186,7 +297,7 @@ function renderInvoiceDocument(doc, invoice, items, business) {
     // ===== PAYMENT DETAILS / NOTES / TERMS =====
     doc.moveDown(1);
     doc.x = 50;
-    renderPaymentDetails(doc, invoice);
+    renderPaymentDetails(doc, invoice, upiQrBuffer);
 
     if (invoice.payment_terms) {
       doc.moveDown(0.5);
@@ -216,7 +327,8 @@ function renderInvoiceDocument(doc, invoice, items, business) {
 }
 
 // Stream the PDF to an HTTP response (download/inline view).
-function generateInvoicePdf(invoice, items, res, business = null) {
+async function generateInvoicePdf(invoice, items, res, business = null) {
+  const upiQrBuffer = await generateUpiQrBuffer(invoice, business);
   const doc = new PDFDocument({ margin: 50 });
   res.setHeader('Content-Type', 'application/pdf');
   const safeName = String(invoice.invoice_number || 'invoice').replace(/[^\w.-]+/g, '-');
@@ -226,19 +338,20 @@ function generateInvoicePdf(invoice, items, res, business = null) {
     if (res.headersSent) res.end();
   });
   doc.pipe(res);
-  renderInvoiceDocument(doc, invoice, items, business);
+  renderInvoiceDocument(doc, invoice, items, business, upiQrBuffer);
 }
 
 // Render the PDF to an in-memory Buffer (for email attachments).
-function generateInvoicePdfBuffer(invoice, items, business = null) {
+async function generateInvoicePdfBuffer(invoice, items, business = null) {
+  const upiQrBuffer = await generateUpiQrBuffer(invoice, business);
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50 });
     const chunks = [];
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
-    renderInvoiceDocument(doc, invoice, items, business);
+    renderInvoiceDocument(doc, invoice, items, business, upiQrBuffer);
   });
 }
 
-module.exports = { generateInvoicePdf, generateInvoicePdfBuffer };
+module.exports = { generateInvoicePdf, generateInvoicePdfBuffer, buildUpiUri };

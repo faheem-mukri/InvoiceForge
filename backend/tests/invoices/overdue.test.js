@@ -208,14 +208,13 @@ describe('actions available on an overdue invoice', () => {
     expect(await statusOf(invoiceId)).toBe('OVERDUE');
   });
 
-  it('is still visible to the customer on the public page', async () => {
+  it('remains private and returns 404 on any legacy public endpoint', async () => {
     const { agent } = await registerUser();
     const invoiceId = await makeOverdue(agent);
 
     const res = await client().get(`/public/invoices/${invoiceId}`);
 
-    expect(res.status).toBe(200);
-    expect(res.body.data.invoice.status).toBe('OVERDUE');
+    expect(res.status).toBe(404);
   });
 
   it('can still be paid online by the customer', async () => {

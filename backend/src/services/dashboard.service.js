@@ -7,12 +7,12 @@ async function getDashboard(userId) {
   // otherwise the figure is always zero.
   await markOverdueInvoices(userId);
 
-  const [counts, revenueByCurrency, recentInvoices, recentClients, businessRes] =
+  const [counts, revenueByCurrency, monthlyByCurrency, recentInvoices, recentClients, recentActivity, businessRes, payRes] =
     await Promise.all([
       pool.query(
         `SELECT status, COUNT(*) AS count
          FROM invoices
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND archived_at IS NULL
          GROUP BY status`,
         [userId]
       ),
@@ -26,14 +26,29 @@ async function getDashboard(userId) {
            COALESCE(SUM(total_amount) FILTER (WHERE status IN ('SENT', 'OVERDUE')), 0) AS outstanding,
            COALESCE(SUM(total_amount) FILTER (WHERE status = 'OVERDUE'), 0) AS overdue_amount
          FROM invoices
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND archived_at IS NULL
          GROUP BY currency`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT
+           to_char(date_trunc('month', COALESCE(issue_date, created_at)), 'YYYY-MM') AS month,
+           currency,
+           COALESCE(SUM(total_amount) FILTER (WHERE status != 'DRAFT' AND status != 'CANCELLED'), 0) AS billed,
+           COALESCE(SUM(total_amount) FILTER (WHERE status = 'PAID'), 0) AS collected
+         FROM invoices
+         WHERE user_id = $1
+           AND deleted_at IS NULL
+           AND archived_at IS NULL
+           AND COALESCE(issue_date, created_at) >= date_trunc('month', now()) - INTERVAL '5 months'
+         GROUP BY 1, currency
+         ORDER BY 1 ASC`,
         [userId]
       ),
       pool.query(
         `SELECT id, invoice_number, client_name, status, currency, total_amount, due_date, created_at
          FROM invoices
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND archived_at IS NULL
          ORDER BY created_at DESC
          LIMIT 5`,
         [userId]
@@ -47,7 +62,21 @@ async function getDashboard(userId) {
         [userId]
       ),
       pool.query(
-        `SELECT default_currency FROM business_profiles WHERE user_id = $1`,
+        `SELECT id, entity_type, entity_id, action, metadata, created_at
+         FROM audit_log
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 8`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT default_currency, business_name FROM business_profiles WHERE user_id = $1`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT bank_enabled, upi_enabled, upi_id, stripe_enabled, stripe_connection_status,
+                razorpay_enabled, paypal_enabled, wise_enabled, cheque_enabled, custom_link_enabled
+         FROM payment_settings WHERE user_id = $1`,
         [userId]
       ),
     ]);
@@ -61,6 +90,18 @@ async function getDashboard(userId) {
   });
 
   const baseCurrency = businessRes.rows[0]?.default_currency || "USD";
+  const hasBusinessName = Boolean((businessRes.rows[0]?.business_name || "").trim());
+  const payRow = payRes.rows[0] || {};
+  const hasPaymentMethod = Boolean(
+    (payRow.upi_enabled && payRow.upi_id) ||
+    payRow.bank_enabled ||
+    (payRow.stripe_enabled && payRow.stripe_connection_status === "CONNECTED") ||
+    payRow.razorpay_enabled ||
+    payRow.paypal_enabled ||
+    payRow.wise_enabled ||
+    payRow.cheque_enabled ||
+    payRow.custom_link_enabled
+  );
 
   // Only hit the FX service if at least one invoice is in a non-base currency.
   const needsConversion = revenueByCurrency.rows.some((r) => r.currency !== baseCurrency);
@@ -90,6 +131,29 @@ async function getDashboard(userId) {
     overdue += conv(row.overdue_amount);
   }
 
+  // Build 6-month revenue trend normalized to baseCurrency.
+  const monthBuckets = new Map();
+  const now = new Date();
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const key = d.toISOString().slice(0, 7);
+    monthBuckets.set(key, {
+      month: key,
+      label: d.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+      billed: 0,
+      collected: 0,
+    });
+  }
+  for (const row of monthlyByCurrency.rows) {
+    const bucket = monthBuckets.get(row.month);
+    if (!bucket) continue;
+    const from = row.currency || baseCurrency;
+    const bVal = parseInt(row.billed, 10) || 0;
+    const cVal = parseInt(row.collected, 10) || 0;
+    bucket.billed += from === baseCurrency ? bVal : (convertMinor(bVal, from, baseCurrency, rateInfo.rates) ?? bVal);
+    bucket.collected += from === baseCurrency ? cVal : (convertMinor(cVal, from, baseCurrency, rateInfo.rates) ?? cVal);
+  }
+
   return {
     counts: { ...statusCounts, total: totalInvoices },
     revenue: {
@@ -103,8 +167,17 @@ async function getDashboard(userId) {
       mixedCurrency: needsConversion,
       approximate: approximate || (needsConversion && !rateInfo.live),
     },
+    monthlyRevenue: Array.from(monthBuckets.values()),
     recentInvoices: recentInvoices.rows,
     recentClients: recentClients.rows,
+    recentActivity: recentActivity.rows,
+    setup: {
+      defaultCurrency: baseCurrency,
+      hasBusinessName,
+      hasPaymentMethod,
+      hasInvoices: totalInvoices > 0,
+      hasClients: recentClients.rows.length > 0,
+    },
   };
 }
 

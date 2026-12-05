@@ -9,7 +9,7 @@ const otplib = require("otplib");
 const { OAuth2Client } = require("google-auth-library");
 const { encrypt, decrypt } = require("../utils/crypto");
 const { hashPassword, comparePassword } = require("../utils/password");
-const { sendMail } = require("../utils/email");
+const { sendMail, escapeHtml } = require("../utils/email");
 
 const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:3000";
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -102,7 +102,7 @@ async function registerUser(rawEmail, password, firstName, lastName) {
 async function loginUser(rawEmail, password) {
   // Normalised so casing can never lock a user out of their own account.
   const result = await pool.query(
-    "SELECT id, password, two_factor_enabled, deleted_at FROM users WHERE email = $1",
+    "SELECT id, password, two_factor_enabled, deleted_at, token_version FROM users WHERE email = $1",
     [normalizeEmail(rawEmail)]
   );
 
@@ -135,17 +135,29 @@ async function loginUser(rawEmail, password) {
     [user.id]
   );
 
-  return { id: user.id, twoFactorEnabled: user.two_factor_enabled, restored };
+  return {
+    id: user.id,
+    twoFactorEnabled: user.two_factor_enabled,
+    restored,
+    tokenVersion: user.token_version ?? 0,
+  };
 }
 
 async function getUserById(userId) {
   const result = await pool.query(
     `SELECT id, email, first_name, last_name, role, created_at, last_login_at,
-            notify_on_paid, notify_reminders, two_factor_enabled, auth_provider
+            notify_on_paid, notify_reminders, two_factor_enabled, auth_provider, token_version
      FROM users WHERE id = $1 AND deleted_at IS NULL`,
     [userId]
   );
   return result.rows[0] || null;
+}
+
+async function revokeUserSessions(userId) {
+  await pool.query(
+    `UPDATE users SET token_version = token_version + 1, updated_at = now() WHERE id = $1`,
+    [userId]
+  );
 }
 
 async function updateUser(userId, { firstName, lastName, notifyOnPaid, notifyReminders }) {
@@ -180,10 +192,10 @@ async function changePassword(userId, currentPassword, newPassword) {
   if (!ok) throw new Error("INVALID_CREDENTIALS");
 
   const hashed = await hashPassword(newPassword);
-  await pool.query("UPDATE users SET password = $2, updated_at = now() WHERE id = $1", [
-    userId,
-    hashed,
-  ]);
+  await pool.query(
+    "UPDATE users SET password = $2, token_version = token_version + 1, updated_at = now() WHERE id = $1",
+    [userId, hashed]
+  );
 }
 
 // Creates a single-use reset token (valid 1h) and emails the reset link.
@@ -209,9 +221,9 @@ async function createPasswordReset(rawEmail) {
     subject: "Reset your InvoiceForge password",
     text: `Hi ${user.first_name || "there"},\n\nReset your password using the link below (valid for 1 hour):\n${resetUrl}\n\nIf you didn't request this, you can ignore this email.`,
     html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1f2937">
-      <p>Hi ${user.first_name || "there"},</p>
+      <p>Hi ${escapeHtml(user.first_name || "there")},</p>
       <p>Reset your password using the button below. This link is valid for 1 hour.</p>
-      <p style="margin:24px 0"><a href="${resetUrl}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">Reset Password</a></p>
+      <p style="margin:24px 0"><a href="${escapeHtml(resetUrl)}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">Reset Password</a></p>
       <p style="color:#6b7280;font-size:12px">If you didn't request this, you can ignore this email.</p>
     </div>`,
   });
@@ -236,7 +248,10 @@ async function resetPassword(token, newPassword) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("UPDATE users SET password = $2, updated_at = now() WHERE id = $1", [user_id, hashed]);
+    await client.query(
+      "UPDATE users SET password = $2, token_version = token_version + 1, updated_at = now() WHERE id = $1",
+      [user_id, hashed]
+    );
     await client.query("UPDATE password_resets SET used_at = now() WHERE id = $1", [id]);
     await client.query("COMMIT");
   } catch (err) {
@@ -272,12 +287,12 @@ async function findOrCreateGoogleUser(credential) {
   // Existing user by google_id or email → restore (if soft-deleted within
   // grace), purge-and-recreate (if grace expired), or simply link/return.
   const existing = await pool.query(
-    "SELECT id, deleted_at FROM users WHERE google_id = $1 OR email = $2",
+    "SELECT id, deleted_at, token_version FROM users WHERE google_id = $1 OR email = $2",
     [googleId, email]
   );
 
   if (existing.rows.length > 0) {
-    const { id, deleted_at } = existing.rows[0];
+    const { id, deleted_at, token_version } = existing.rows[0];
 
     if (deleted_at && !isWithinGrace(deleted_at)) {
       // Grace expired — purge the dead account and fall through to create fresh.
@@ -291,7 +306,7 @@ async function findOrCreateGoogleUser(credential) {
            last_login_at = now() WHERE id = $1`,
         [id, googleId]
       );
-      return { id, restored: !!deleted_at };
+      return { id, restored: !!deleted_at, tokenVersion: token_version ?? 0 };
     }
   }
 
@@ -422,4 +437,5 @@ module.exports = {
   verifyTwoFactor,
   deleteAccount,
   purgeExpiredAccounts,
+  revokeUserSessions,
 };

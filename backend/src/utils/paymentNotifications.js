@@ -2,7 +2,7 @@
 // "you got paid" notification). Shared by the Stripe webhook and the manual
 // "Mark as Paid" action so both behave identically. Best-effort.
 const pool = require("../db");
-const { sendThankYouEmail, sendMail } = require("./email");
+const { sendThankYouEmail, sendMail, escapeHtml } = require("./email");
 const { generateInvoicePdfBuffer } = require("../pdf/invoicePdf");
 
 async function sendPaymentNotifications(invoiceId, userId) {
@@ -40,7 +40,7 @@ async function sendPaymentNotifications(invoiceId, userId) {
       text: `Good news! Invoice ${invoice.invoice_number} for ${amount} (${invoice.client_name}) has been paid.`,
       html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1f2937">
         <p>Good news!</p>
-        <p>Invoice <strong>${invoice.invoice_number}</strong> for <strong>${amount}</strong> from ${invoice.client_name} has been paid.</p>
+        <p>Invoice <strong>${escapeHtml(invoice.invoice_number)}</strong> for <strong>${escapeHtml(amount)}</strong> from ${escapeHtml(invoice.client_name)} has been paid.</p>
       </div>`,
     }).catch((e) => console.error("Owner notification failed:", e.message));
   }

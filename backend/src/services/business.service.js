@@ -35,7 +35,16 @@ const UPDATABLE = [
   "default_currency",
   "default_payment_method",
   "invoice_prefix",
+  "default_tax_type",
+  "default_tax_rate",
+  "default_payment_terms",
+  "default_notes",
+  "default_terms",
+  "brand_color",
+  "invoice_template",
 ];
+
+const ALLOWED_TEMPLATES = ["CLASSIC", "MODERN", "MINIMAL"];
 
 // Logos are stored as base64 in the DB (hosts like Render have an ephemeral
 // filesystem, so on-disk uploads would disappear on redeploy). Keep them small
@@ -79,6 +88,21 @@ async function updateBusinessProfile(userId, data) {
   await getBusinessProfile(userId);
 
   validateLogo(data);
+
+  if (data.brand_color !== undefined && data.brand_color !== null && data.brand_color !== "") {
+    if (!/^#[0-9a-fA-F]{6}$/.test(String(data.brand_color).trim())) {
+      throw new Error("INVALID_BRAND_COLOR");
+    }
+    data.brand_color = String(data.brand_color).trim().toLowerCase();
+  }
+
+  if (data.invoice_template !== undefined && data.invoice_template !== null && data.invoice_template !== "") {
+    const tpl = String(data.invoice_template).trim().toUpperCase();
+    if (!ALLOWED_TEMPLATES.includes(tpl)) {
+      throw new Error("INVALID_INVOICE_TEMPLATE");
+    }
+    data.invoice_template = tpl;
+  }
 
   const sets = [];
   const values = [userId];

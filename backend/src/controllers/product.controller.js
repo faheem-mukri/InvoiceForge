@@ -44,11 +44,13 @@ function handleValidation(res, err) {
 
 async function list(req, res) {
   try {
-    const products = await listProducts(req.user.id, {
+    const hasPage = req.query.page !== undefined;
+    const result = await listProducts(req.user.id, {
       search: req.query.q || null,
       activeOnly: req.query.activeOnly === "true",
+      ...(hasPage ? { page: req.query.page, limit: req.query.limit } : {}),
     });
-    return res.json({ success: true, data: products });
+    return res.json({ success: true, data: result });
   } catch (err) {
     console.error(err);
     return serverError(res, "Could not load products.");

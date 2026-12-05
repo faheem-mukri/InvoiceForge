@@ -1,6 +1,12 @@
 const jwt = require("jsonwebtoken");
 const { ACCESS_COOKIE } = require("../utils/cookies");
 
+/**
+ * Authenticates customer API requests via JWT.
+ * Reads the httpOnly `access_token` cookie first (first-party web sessions),
+ * falling back to `Authorization: Bearer <token>` for headless/API callers.
+ * Attaches `{ id }` on `req.user`; resource queries must still scope by `req.user.id`.
+ */
 function requireAuth(req, res, next) {
   // Prefer the httpOnly cookie; fall back to a Bearer header (API clients).
   let token = req.cookies ? req.cookies[ACCESS_COOKIE] : null;

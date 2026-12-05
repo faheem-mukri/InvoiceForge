@@ -12,6 +12,7 @@ import PageHeader from '@/components/ui/PageHeader';
 import Card from '@/components/ui/Card';
 import Badge from '@/components/ui/Badge';
 import EmptyState from '@/components/ui/EmptyState';
+import Pagination from '@/components/ui/Pagination';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 
 function IconPayments() {
@@ -43,6 +44,8 @@ export default function PaymentsPage() {
   const router = useRouter();
 
   const [payments, setPayments] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -51,10 +54,12 @@ export default function PaymentsPage() {
       router.replace('/login');
       return;
     }
+    setLoading(true);
     (async () => {
       try {
-        const res = await paymentApi.history(token);
+        const res = await paymentApi.history(token, { page, limit: 20 });
         setPayments(res.data.payments || []);
+        setPagination(res.data.pagination || null);
       } catch (err) {
         if (err.status === 401) router.replace('/login');
         else toast.error(err.message || 'Could not load payments.');
@@ -63,7 +68,7 @@ export default function PaymentsPage() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, token]);
+  }, [authLoading, token, page]);
 
   return (
     <div className="space-y-6">
@@ -80,7 +85,35 @@ export default function PaymentsPage() {
           />
         </Card>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <>
+        <div className="sm:hidden space-y-2.5">
+          {payments.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => router.push(`/invoices/${p.invoice_id}`)}
+              className="w-full text-left bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl p-4 hover:border-gray-300 dark:hover:border-slate-700 transition-colors"
+            >
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <div className="min-w-0">
+                  <p className="font-mono text-xs text-gray-500 dark:text-gray-400">{p.invoice_number}</p>
+                  <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{p.client_name}</p>
+                </div>
+                <PaymentStatusBadge status={p.status} />
+              </div>
+              <div className="flex items-center justify-between text-xs pt-2 border-t border-gray-100 dark:border-slate-800">
+                <span className="text-gray-500 dark:text-gray-400 capitalize">
+                  {(p.method || p.provider || '').replace('_', ' ')}
+                </span>
+                <span className="text-sm font-semibold text-gray-900 dark:text-white tabular-nums">
+                  {formatMoney(p.amount, p.currency)}
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden sm:block bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 dark:border-slate-800">
@@ -112,6 +145,8 @@ export default function PaymentsPage() {
             </tbody>
           </table>
         </div>
+        <Pagination pagination={pagination} onPageChange={setPage} />
+      </>
       )}
     </div>
   );

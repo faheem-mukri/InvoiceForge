@@ -1,0 +1,19 @@
+# InvoiceForge
+
+> Invoicing and automated payment tracking workspace for freelancers and small businesses.
+
+InvoiceForge helps freelancers and small teams create structured invoices, export print-ready PDFs with embedded UPI QR codes, track private invoice settlements, and export multi-sheet Excel/CSV financial reports.
+
+## Public Pages
+
+- `/` — Product overview, payment capabilities, workflow breakdown, and FAQ.
+- `/guest` — Account-free Quick PDF Invoice Generator for immediate one-off invoices.
+- `/privacy` — Privacy Policy describing data collection and handling.
+- `/terms` — Terms of Service.
+
+## Core Capabilities
+
+- Structured Invoice Editor with reusable client directory, product catalog, tax/discount calculation, and live preview.
+- Strictly private workspace: saved invoices are never exposed on public links and are delivered directly as PDF attachments.
+- Dashboard analytics, revenue/cashflow metrics, overdue aging, and multi-sheet `.xlsx` / CSV exports.
+- Security controls including httpOnly cookie JWT sessions, optional TOTP 2FA, encrypted gateway credentials, and audit logging.

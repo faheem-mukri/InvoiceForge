@@ -11,6 +11,7 @@ const {
   disableTwoFactor,
   verifyTwoFactor,
   deleteAccount,
+  revokeUserSessions,
 } = require("../services/auth.service");
 const {
   generateAccessToken,
@@ -22,20 +23,30 @@ const {
 const { setAuthCookies, clearAuthCookies } = require("../utils/cookies");
 const QRCode = require("qrcode");
 
-function issueSession(res, userId) {
+function issueSession(res, userId, tokenVersion = 0) {
   setAuthCookies(res, {
-    accessToken: generateAccessToken({ userId }),
-    refreshToken: generateRefreshToken({ userId }),
+    accessToken: generateAccessToken({ userId, tokenVersion }),
+    refreshToken: generateRefreshToken({ userId, tokenVersion }),
   });
 }
 
 async function register(req, res) {
   try {
-    const { email, password, firstName, lastName } = req.body;
+    const { email, password, firstName, lastName, acceptedTerms } = req.body;
     if (!email || !password) {
       return res.status(400).json({
         success: false,
         error: { code: "MISSING_FIELD", message: "Email and password required" },
+      });
+    }
+
+    if (acceptedTerms === false) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "TERMS_NOT_ACCEPTED",
+          message: "Please accept the Terms of Service and Privacy Policy to continue.",
+        },
       });
     }
 
@@ -90,7 +101,7 @@ async function login(req, res) {
       });
     }
 
-    issueSession(res, user.id);
+    issueSession(res, user.id, user.tokenVersion ?? 0);
     return res.status(200).json({
       success: true,
       data: { userId: user.id, restored: !!user.restored },
@@ -137,7 +148,8 @@ async function twoFactorLogin(req, res) {
     }
 
     await verifyTwoFactor(payload.userId, code);
-    issueSession(res, payload.userId);
+    const user = await getUserById(payload.userId);
+    issueSession(res, payload.userId, user?.token_version ?? 0);
     return res.json({ success: true, data: { userId: payload.userId } });
   } catch (err) {
     if (err.message === "INVALID_2FA_CODE") {
@@ -164,7 +176,7 @@ async function googleLogin(req, res) {
       });
     }
     const user = await findOrCreateGoogleUser(credential);
-    issueSession(res, user.id);
+    issueSession(res, user.id, user.tokenVersion ?? 0);
     return res.json({ success: true, data: { userId: user.id, restored: !!user.restored } });
   } catch (err) {
     if (err.message === "GOOGLE_NOT_CONFIGURED") {
@@ -209,7 +221,7 @@ async function refresh(req, res) {
     }
 
     const user = await getUserById(payload.userId);
-    if (!user) {
+    if (!user || (payload.tokenVersion ?? 0) !== (user.token_version ?? 0)) {
       clearAuthCookies(res);
       return res.status(401).json({
         success: false,
@@ -217,7 +229,7 @@ async function refresh(req, res) {
       });
     }
 
-    issueSession(res, user.id);
+    issueSession(res, user.id, user.token_version ?? 0);
     return res.json({ success: true, data: { userId: user.id } });
   } catch (err) {
     console.error(err);
@@ -228,7 +240,16 @@ async function refresh(req, res) {
   }
 }
 
-async function logout(_req, res) {
+async function logout(req, res) {
+  const token = req.cookies?.refresh_token;
+  if (token) {
+    try {
+      const payload = verifyRefreshToken(token);
+      if (payload?.userId) await revokeUserSessions(payload.userId);
+    } catch {
+      // Ignore expired/invalid cookie during logout.
+    }
+  }
   clearAuthCookies(res);
   return res.json({ success: true, data: { message: "Logged out" } });
 }
@@ -326,6 +347,10 @@ async function changePasswordController(req, res) {
       });
     }
     await changePassword(req.user.id, currentPassword, newPassword);
+    const updatedUser = await getUserById(req.user.id);
+    if (updatedUser) {
+      issueSession(res, updatedUser.id, updatedUser.token_version ?? 0);
+    }
     return res.json({ success: true, data: { message: "Password updated" } });
   } catch (err) {
     if (err.message === "INVALID_CREDENTIALS") {

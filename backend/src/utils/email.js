@@ -200,13 +200,58 @@ function paymentDetailsText(invoice) {
     if (d.upi_merchant_name) lines.push(`Merchant: ${d.upi_merchant_name}`);
     return lines.length ? { title: "UPI details", lines } : null;
   }
+  if (m === "PAYPAL") {
+    const lines = [];
+    if (d.paypal_email) lines.push(`PayPal Email: ${d.paypal_email}`);
+    if (d.paypal_link) lines.push(`PayPal Link: ${d.paypal_link}`);
+    return lines.length ? { title: "PayPal details", lines } : null;
+  }
+  if (m === "WISE") {
+    const lines = [];
+    if (d.wise_account_holder) lines.push(`Account Holder: ${d.wise_account_holder}`);
+    if (d.wise_email) lines.push(`Wise Email: ${d.wise_email}`);
+    if (d.wise_iban) lines.push(`IBAN / Account: ${d.wise_iban}`);
+    if (d.wise_routing) lines.push(`Routing / BIC: ${d.wise_routing}`);
+    return lines.length ? { title: "Wise transfer details", lines } : null;
+  }
+  if (m === "RAZORPAY") {
+    return d.razorpay_payment_link
+      ? { title: "Razorpay Payment Link", lines: [`Pay via Razorpay: ${d.razorpay_payment_link}`] }
+      : null;
+  }
+  if (m === "CHEQUE") {
+    return {
+      title: "Cheque payment",
+      lines: [d.cheque_payable_to ? `Payable to: ${d.cheque_payable_to}` : "Payable by cheque"],
+    };
+  }
+  if (m === "PAYMENT_LINK") {
+    return d.custom_link_url
+      ? { title: d.custom_link_label || "Online Payment Link", lines: [`Pay here: ${d.custom_link_url}`] }
+      : null;
+  }
   if (m === "CASH" || m === "COD") {
     return { title: "Payment method", lines: ["Cash"] };
   }
   return null;
 }
 
-async function sendInvoiceEmail({ invoice, business, payUrl, pdfBuffer, subject, message }) {
+function escapeHtml(value) {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function buildInvoiceEmailContent({
+  invoice,
+  business,
+  subject,
+  message,
+}) {
   const businessName = business?.business_name || "Your supplier";
   const amount = money(invoice.total_amount, invoice.currency);
   const finalSubject = subject || `Invoice ${invoice.invoice_number} from ${businessName}`;
@@ -219,7 +264,11 @@ async function sendInvoiceEmail({ invoice, business, payUrl, pdfBuffer, subject,
     : `${businessName} has sent you invoice ${invoice.invoice_number} for ${amount}.${due ? ` Due by ${due}.` : ""}`;
 
   const detailsTextBlock = details
-    ? `\n${details.title}:\n${details.lines.join("\n")}\n`
+    ? `\n${details.title}:\n${details.lines.join("\n")}${
+        invoice.payment_method === "UPI"
+          ? "\n(A scannable UPI QR code is embedded on the attached PDF.)"
+          : ""
+      }\n`
     : "";
 
   const text = [
@@ -228,44 +277,50 @@ async function sendInvoiceEmail({ invoice, business, payUrl, pdfBuffer, subject,
     intro,
     "",
     "Your invoice is attached as a PDF.",
-    isOnline && payUrl ? `\nPay online securely: ${payUrl}` : detailsTextBlock,
+    detailsTextBlock,
     "",
     "Thank you.",
   ]
     .filter(Boolean)
     .join("\n");
 
-  const detailsHtml = details
+  const safeClient = escapeHtml(invoice.client_name || "there");
+  const safeIntro = escapeHtml(intro);
+  const safeDetailsHtml = details
     ? `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:16px 0">
-         <p style="margin:0 0 6px;font-weight:600">${details.title}</p>
-         ${details.lines.map((l) => `<p style="margin:2px 0;color:#475569">${l}</p>`).join("")}
+         <p style="margin:0 0 6px;font-weight:600">${escapeHtml(details.title)}</p>
+         ${details.lines.map((l) => `<p style="margin:2px 0;color:#475569">${escapeHtml(l)}</p>`).join("")}
+         ${
+           invoice.payment_method === "UPI"
+             ? `<p style="margin:6px 0 0;color:#64748b;font-size:12px">Scan the UPI QR code directly in the attached PDF.</p>`
+             : ""
+         }
        </div>`
     : "";
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1f2937">
-      <p>Hi ${invoice.client_name || "there"},</p>
-      <p>${intro}</p>
+      <p>Hi ${safeClient},</p>
+      <p>${safeIntro}</p>
       <p>Your invoice is attached as a PDF.</p>
-      ${
-        isOnline && payUrl
-          ? `<p style="margin:24px 0">
-               <a href="${payUrl}" style="background:#2563eb;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;display:inline-block">Pay Now</a>
-             </p>`
-          : detailsHtml
-      }
+      ${safeDetailsHtml}
       <p style="color:#6b7280;font-size:12px">Thank you for your business.</p>
     </div>`;
 
+  return { subject: finalSubject, text, html };
+}
+
+async function sendInvoiceEmail(opts) {
+  const { subject, text, html } = buildInvoiceEmailContent(opts);
   return sendMail({
-    to: invoice.client_email,
-    subject: finalSubject,
+    to: opts.invoice.client_email,
+    subject,
     text,
     html,
-    attachments: pdfAttachment(invoice, pdfBuffer),
+    attachments: pdfAttachment(opts.invoice, opts.pdfBuffer),
     // Recipient sees the business as the sender and replies reach them
     // directly, even though delivery goes through our verified address.
-    ...senderIdentity(business),
+    ...senderIdentity(opts.business),
   });
 }
 
@@ -288,10 +343,10 @@ async function sendThankYouEmail({ invoice, business, pdfBuffer }) {
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;color:#1f2937">
-      <p>Hi ${invoice.client_name || "there"},</p>
-      <p>Thank you for your payment of <strong>${amount}</strong>.</p>
-      <p>Invoice <strong>${invoice.invoice_number}</strong> has been paid in full on ${paidDate}.</p>
-      <p style="color:#6b7280;font-size:12px">${businessName}</p>
+      <p>Hi ${escapeHtml(invoice.client_name || "there")},</p>
+      <p>Thank you for your payment of <strong>${escapeHtml(amount)}</strong>.</p>
+      <p>Invoice <strong>${escapeHtml(invoice.invoice_number)}</strong> has been paid in full on ${escapeHtml(paidDate)}.</p>
+      <p style="color:#6b7280;font-size:12px">${escapeHtml(businessName)}</p>
     </div>`;
 
   return sendMail({
@@ -304,4 +359,4 @@ async function sendThankYouEmail({ invoice, business, pdfBuffer }) {
   });
 }
 
-module.exports = { sendMail, sendInvoiceEmail, sendThankYouEmail };
+module.exports = { sendMail, sendInvoiceEmail, sendThankYouEmail, buildInvoiceEmailContent, escapeHtml };

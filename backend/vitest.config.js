@@ -35,6 +35,7 @@ export default defineConfig({
             'tests/middleware/**/*.test.js',
             'tests/database/**/*.test.js',
             'tests/dashboard/**/*.test.js',
+            'tests/analytics/**/*.test.js',
             'tests/public/**/*.test.js',
           ],
           setupFiles: ['./tests/setup/envSetup.js', './tests/setup/dbSetup.js'],

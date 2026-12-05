@@ -10,6 +10,11 @@ const FIELDS = [
   "notes",
 ];
 
+const SELECT_COLUMNS = `
+  id, client_name, company_name, email, phone,
+  billing_address, shipping_address, notes, created_at, updated_at
+`;
+
 async function listClients(userId, { q, page = 1, limit = 20 }) {
   const offset = (page - 1) * limit;
   const params = [userId];
@@ -24,7 +29,7 @@ async function listClients(userId, { q, page = 1, limit = 20 }) {
 
   const [rows, count] = await Promise.all([
     pool.query(
-      `SELECT * FROM clients
+      `SELECT ${SELECT_COLUMNS} FROM clients
        WHERE ${where}
        ORDER BY created_at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,

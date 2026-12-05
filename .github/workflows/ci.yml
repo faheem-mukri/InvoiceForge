@@ -30,6 +30,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Unit tests
+        run: npm test
+
       - name: Build
         run: npm run build
         env:
@@ -83,8 +86,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check JavaScript syntax across backend/src
+        run: npm run lint:syntax
+
       - name: Apply database schema
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+
+      - name: Run idempotent SQL migrations
+        run: npm run db:migrate
 
       - name: Verify the app loads (all routes/controllers/services resolve)
         run: node -e "require('./src/app'); console.log('app.js loaded OK')"

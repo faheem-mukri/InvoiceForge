@@ -6,21 +6,53 @@ const pool = require("../db");
 const SELECT_FIELDS = `id, name, description, sku, type, unit, unit_price,
   currency, tax_rate, is_active, created_at, updated_at`;
 
-async function listProducts(userId, { search, activeOnly } = {}) {
+async function listProducts(userId, { search, activeOnly, page, limit } = {}) {
   const params = [userId];
-  let sql = `SELECT ${SELECT_FIELDS} FROM products
-             WHERE user_id = $1 AND deleted_at IS NULL`;
+  let where = `user_id = $1 AND deleted_at IS NULL`;
 
-  if (activeOnly) sql += ` AND is_active = TRUE`;
+  if (activeOnly) where += ` AND is_active = TRUE`;
 
   if (search) {
     params.push(`%${search}%`);
-    sql += ` AND (name ILIKE $${params.length} OR sku ILIKE $${params.length}
+    where += ` AND (name ILIKE $${params.length} OR sku ILIKE $${params.length}
                   OR description ILIKE $${params.length})`;
   }
 
-  sql += ` ORDER BY name ASC`;
-  const res = await pool.query(sql, params);
+  if (page != null) {
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const offset = (safePage - 1) * safeLimit;
+    const [rows, count] = await Promise.all([
+      pool.query(
+        `SELECT ${SELECT_FIELDS} FROM products
+         WHERE ${where}
+         ORDER BY name ASC
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, safeLimit, offset]
+      ),
+      pool.query(`SELECT COUNT(*) FROM products WHERE ${where}`, params),
+    ]);
+    const total = parseInt(count.rows[0].count, 10);
+    return {
+      products: rows.rows,
+      pagination: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+        hasNextPage: safePage * safeLimit < total,
+        hasPrevPage: safePage > 1,
+      },
+    };
+  }
+
+  const res = await pool.query(
+    `SELECT ${SELECT_FIELDS} FROM products
+     WHERE ${where}
+     ORDER BY name ASC
+     LIMIT 200`,
+    params
+  );
   return res.rows;
 }
 

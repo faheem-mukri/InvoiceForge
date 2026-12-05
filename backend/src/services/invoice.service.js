@@ -3,12 +3,16 @@ const { recordAudit } = require('../utils/audit');
 const { computeTotals, computeItemTotal } = require('../utils/pricing');
 const { nextInvoiceNumber } = require('./business.service');
 const { sendInvoiceEmail } = require('../utils/email');
-const { getPaymentSettings, buildPaymentSnapshot } = require('./paymentSettings.service');
+const {
+  getPaymentSettings,
+  buildPaymentSnapshot,
+} = require('./paymentSettings.service');
 const { generateInvoicePdfBuffer } = require('../pdf/invoicePdf');
 const { sendPaymentNotifications } = require('../utils/paymentNotifications');
-
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3000';
-const API_URL = process.env.API_URL || 'http://localhost:4000';
+const {
+  enqueueInvoiceEmail,
+  enqueuePaymentNotifications,
+} = require('../queues/emailQueue');
 
 const INVOICE_COLUMNS = `
   id, user_id, client_id, type, status, invoice_number,
@@ -77,34 +81,38 @@ function validateInvoiceInput(data) {
   }
   if (
     data.payment_method &&
-    !['COD', 'BANK_TRANSFER', 'ONLINE', 'UPI', 'CARD'].includes(data.payment_method)
+    !['CASH', 'COD', 'BANK_TRANSFER', 'ONLINE', 'UPI', 'CARD', 'PAYPAL', 'WISE', 'RAZORPAY', 'CHEQUE', 'PAYMENT_LINK'].includes(data.payment_method)
   ) {
     throw new Error('INVALID_PAYMENT_METHOD');
   }
 }
 
 async function insertItems(executor, invoiceId, items) {
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  if (!items || items.length === 0) return;
+  const values = [];
+  const placeholders = items.map((item, i) => {
     const totalPrice = computeItemTotal(item);
-    await executor.query(
-      `INSERT INTO invoice_items (
-         invoice_id, description, quantity, unit, unit_price, discount, tax, total_price, position
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [
-        invoiceId,
-        item.description,
-        item.quantity,
-        item.unit || null,
-        item.unit_price,
-        parseInt(item.discount, 10) || 0,
-        parseInt(item.tax, 10) || 0,
-        totalPrice,
-        i + 1,
-      ]
+    const offset = i * 9;
+    values.push(
+      invoiceId,
+      item.description,
+      item.quantity,
+      item.unit || null,
+      item.unit_price,
+      parseInt(item.discount, 10) || 0,
+      parseInt(item.tax, 10) || 0,
+      totalPrice,
+      i + 1
     );
-  }
+    return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9})`;
+  });
+
+  await executor.query(
+    `INSERT INTO invoice_items (
+       invoice_id, description, quantity, unit, unit_price, discount, tax, total_price, position
+     ) VALUES ${placeholders.join(', ')}`,
+    values
+  );
 }
 
 async function createInvoice(userId, data) {
@@ -339,7 +347,7 @@ async function duplicateInvoice(userId, invoiceId) {
          discount_type, discount_value, tax_type, tax_rate,
          subtotal, discount_amount, tax_amount, shipping_amount,
          handling_amount, round_off, total_amount,
-         payment_method, payment_terms, notes, terms
+         payment_method, payment_provider, payment_details, payment_terms, notes, terms
        )
        SELECT
          user_id, client_id, type, 'DRAFT', $2,
@@ -348,7 +356,7 @@ async function duplicateInvoice(userId, invoiceId) {
          discount_type, discount_value, tax_type, tax_rate,
          subtotal, discount_amount, tax_amount, shipping_amount,
          handling_amount, round_off, total_amount,
-         payment_method, payment_terms, notes, terms
+         payment_method, payment_provider, payment_details, payment_terms, notes, terms
        FROM invoices WHERE id = $1
        RETURNING id`,
       [invoiceId, invoiceNumber]
@@ -356,22 +364,16 @@ async function duplicateInvoice(userId, invoiceId) {
 
     const newId = newInvoice.rows[0].id;
 
-    for (const item of items.rows) {
+    if (items.rows.length > 0) {
       await client.query(
         `INSERT INTO invoice_items (
            invoice_id, description, quantity, unit, unit_price, discount, tax, total_price, position
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [
-          newId,
-          item.description,
-          item.quantity,
-          item.unit,
-          item.unit_price,
-          item.discount,
-          item.tax,
-          item.total_price,
-          item.position,
-        ]
+         )
+         SELECT $2, description, quantity, unit, unit_price, discount, tax, total_price, position
+         FROM invoice_items
+         WHERE invoice_id = $1
+         ORDER BY position ASC NULLS LAST`,
+        [invoiceId, newId]
       );
     }
 
@@ -438,8 +440,8 @@ async function sendInvoice(userId, invoiceId) {
 }
 
 // Generates the invoice PDF, emails it to the customer as an attachment, and
-// records delivery status. Used by both send and resend. Best-effort.
-async function emailInvoiceToCustomer(userId, invoiceId, opts = {}) {
+// records delivery status. Executed synchronously inline or inside BullMQ worker.
+async function deliverInvoiceEmailNow(userId, invoiceId, opts = {}) {
   try {
     const [invRes, itemsRes, bizRes] = await Promise.all([
       pool.query(`SELECT * FROM invoices WHERE id = $1`, [invoiceId]),
@@ -452,14 +454,12 @@ async function emailInvoiceToCustomer(userId, invoiceId, opts = {}) {
 
     const invoice = invRes.rows[0];
     const business = bizRes.rows[0] || null;
-    const payUrl = `${API_URL}/public/invoices/${invoiceId}/pay`;
 
     const pdfBuffer = await generateInvoicePdfBuffer(invoice, itemsRes.rows, business);
 
     const emailed = await sendInvoiceEmail({
       invoice,
       business,
-      payUrl,
       pdfBuffer,
       subject: opts.subject,
       message: opts.message,
@@ -479,6 +479,14 @@ async function emailInvoiceToCustomer(userId, invoiceId, opts = {}) {
     ).catch(() => {});
     return { emailed: false, emailReason: err.message || 'EMAIL_ERROR' };
   }
+}
+
+// Enqueues delivery when BullMQ/Redis is active, otherwise executes inline.
+async function emailInvoiceToCustomer(userId, invoiceId, opts = {}) {
+  return enqueueInvoiceEmail(
+    { userId, invoiceId, opts },
+    () => deliverInvoiceEmailNow(userId, invoiceId, opts)
+  );
 }
 
 async function resendInvoice(userId, invoiceId, opts = {}) {
@@ -559,10 +567,11 @@ async function markInvoicePaid(userId, invoiceId) {
     await client.query('COMMIT');
 
     // Send the same payment confirmation emails as an online payment
-    // (customer receipt + optional owner notification). Best-effort.
-    sendPaymentNotifications(invoiceId, userId).catch((e) =>
-      console.error('Payment notification failed:', e.message)
-    );
+    // (customer receipt + optional owner notification). Best-effort / queued.
+    enqueuePaymentNotifications(
+      { invoiceId, userId },
+      () => sendPaymentNotifications(invoiceId, userId)
+    ).catch((e) => console.error('Payment notification failed:', e.message));
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -585,15 +594,16 @@ async function getInvoiceForPdf(userId, invoiceId) {
     throw new Error('INVOICE_NOT_SENT');
   }
 
-  const itemsResult = await pool.query(
-    `SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY position ASC NULLS LAST`,
-    [invoiceId]
-  );
-
-  const businessResult = await pool.query(
-    `SELECT * FROM business_profiles WHERE user_id = $1`,
-    [userId]
-  );
+  const [itemsResult, businessResult] = await Promise.all([
+    pool.query(
+      `SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY position ASC NULLS LAST`,
+      [invoiceId]
+    ),
+    pool.query(
+      `SELECT * FROM business_profiles WHERE user_id = $1`,
+      [userId]
+    ),
+  ]);
 
   return {
     invoice,
@@ -637,21 +647,102 @@ async function markOverdueInvoices(userId = null) {
   return result.rowCount;
 }
 
-async function listInvoices(userId, { status, q, page, limit }) {
+async function cancelInvoice(userId, invoiceId) {
+  const result = await pool.query(
+    `UPDATE invoices SET status = 'CANCELLED', updated_at = now()
+     WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+       AND status IN ('DRAFT', 'SENT', 'OVERDUE')
+     RETURNING id`,
+    [invoiceId, userId]
+  );
+  if (result.rows.length === 0) {
+    const check = await pool.query(
+      `SELECT status FROM invoices WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+      [invoiceId, userId]
+    );
+    if (check.rows.length === 0) throw new Error('INVOICE_NOT_FOUND');
+    throw new Error('INVALID_INVOICE_STATE');
+  }
+  await recordAudit(null, {
+    userId,
+    entityType: 'INVOICE',
+    entityId: invoiceId,
+    action: 'INVOICE_CANCELLED',
+  });
+}
+
+async function archiveInvoice(userId, invoiceId, archived = true) {
+  const result = await pool.query(
+    `UPDATE invoices SET archived_at = $3, updated_at = now()
+     WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+     RETURNING id, archived_at`,
+    [invoiceId, userId, archived ? new Date() : null]
+  );
+  if (result.rows.length === 0) throw new Error('INVOICE_NOT_FOUND');
+  await recordAudit(null, {
+    userId,
+    entityType: 'INVOICE',
+    entityId: invoiceId,
+    action: archived ? 'INVOICE_ARCHIVED' : 'INVOICE_UNARCHIVED',
+  });
+  return result.rows[0];
+}
+
+async function remindInvoice(userId, invoiceId) {
+  const result = await pool.query(
+    `SELECT status, invoice_number FROM invoices WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+    [invoiceId, userId]
+  );
+  if (result.rows.length === 0) throw new Error('INVOICE_NOT_FOUND');
+  const inv = result.rows[0];
+  if (!['SENT', 'OVERDUE'].includes(inv.status)) {
+    throw new Error('INVALID_INVOICE_STATE');
+  }
+  await recordAudit(null, {
+    userId,
+    entityType: 'INVOICE',
+    entityId: invoiceId,
+    action: 'INVOICE_REMINDER_SENT',
+  });
+  return emailInvoiceToCustomer(userId, invoiceId, {
+    subject: `Payment reminder: Invoice ${inv.invoice_number}`,
+    message: `This is a friendly reminder that invoice ${inv.invoice_number} is awaiting payment.`,
+  });
+}
+
+async function listInvoices(userId, { status, type, q, from, to, archived, page, limit }) {
   // Keep stored status truthful before reporting it.
   await markOverdueInvoices(userId);
 
   const params = [userId];
   const conditions = ['user_id = $1', 'deleted_at IS NULL'];
 
+  if (archived === 'true') {
+    conditions.push('archived_at IS NOT NULL');
+  } else if (archived !== 'all') {
+    conditions.push('archived_at IS NULL');
+  }
+
   if (status) {
     params.push(status);
     conditions.push(`status = $${params.length}`);
   }
+  if (type) {
+    params.push(type);
+    conditions.push(`type = $${params.length}`);
+  }
+  if (from) {
+    params.push(from);
+    conditions.push(`COALESCE(issue_date, created_at) >= $${params.length}::date`);
+  }
+  if (to) {
+    params.push(to);
+    conditions.push(`COALESCE(issue_date, created_at) < ($${params.length}::date + INTERVAL '1 day')`);
+  }
   if (q) {
     params.push(`%${q}%`);
     conditions.push(
-      `(invoice_number ILIKE $${params.length} OR client_name ILIKE $${params.length})`
+      `(invoice_number ILIKE $${params.length} OR client_name ILIKE $${params.length} OR COALESCE(client_company, '') ILIKE $${params.length})`
     );
   }
 
@@ -661,7 +752,7 @@ async function listInvoices(userId, { status, q, page, limit }) {
   const [invoicesResult, countResult] = await Promise.all([
     pool.query(
       `SELECT id, invoice_number, client_name, client_email, type, status,
-              currency, total_amount, issue_date, due_date, paid_at, created_at, updated_at
+              currency, total_amount, issue_date, due_date, paid_at, archived_at, created_at, updated_at
        FROM invoices
        WHERE ${whereClause}
        ORDER BY created_at DESC
@@ -730,81 +821,21 @@ async function getInvoiceSummary(userId) {
   return base;
 }
 
-// Public view for the customer payment page. Only payable/paid invoices are
-// exposed (never DRAFT/CANCELLED), and only safe presentation fields.
-//
-// The column list is explicit and deliberately excludes internal fields —
-// user_id, client_id, delivery_status, deleted_at and friends. This endpoint is
-// unauthenticated, so anyone holding the invoice link receives this payload;
-// `SELECT *` here previously leaked the owner's user id to them.
-async function getPublicInvoice(invoiceId) {
-  const invoiceResult = await pool.query(
-    `SELECT id, type, status, invoice_number,
-            client_name, client_email, client_phone, client_company,
-            client_address, shipping_address, currency,
-            discount_type, discount_value, tax_type, tax_rate,
-            subtotal, discount_amount, tax_amount, shipping_amount,
-            handling_amount, round_off, total_amount,
-            payment_method, payment_details, payment_terms,
-            notes, terms, issue_date, due_date, paid_at, created_at,
-            user_id AS owner_user_id
-     FROM invoices WHERE id = $1 AND deleted_at IS NULL`,
-    [invoiceId]
-  );
-  if (invoiceResult.rows.length === 0) throw new Error('INVOICE_NOT_FOUND');
-
-  const invoice = invoiceResult.rows[0];
-  if (!['SENT', 'OVERDUE', 'PAID'].includes(invoice.status)) {
-    // Don't reveal drafts/cancelled invoices publicly.
-    throw new Error('INVOICE_NOT_FOUND');
-  }
-
-  const [itemsResult, businessResult] = await Promise.all([
-    pool.query(
-      `SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY position ASC NULLS LAST`,
-      [invoiceId]
-    ),
-    pool.query(
-      `SELECT business_name, business_email, business_phone, business_address, website, gst_number,
-              logo_data, logo_mime
-       FROM business_profiles WHERE user_id = $1`,
-      [invoice.owner_user_id]
-    ),
-  ]);
-
-  // The owner id was only needed to look up the business profile; it must not
-  // reach the customer.
-  const { owner_user_id: _ownerUserId, ...publicInvoice } = invoice;
-
-  return {
-    invoice: publicInvoice,
-    // Line items: presentation fields only, no internal ids.
-    items: itemsResult.rows.map((item) => ({
-      description: item.description,
-      quantity: item.quantity,
-      unit: item.unit,
-      unit_price: item.unit_price,
-      discount: item.discount,
-      tax: item.tax,
-      total_price: item.total_price,
-      position: item.position,
-    })),
-    business: businessResult.rows[0] || null,
-  };
-}
-
 module.exports = {
   createInvoice,
   updateInvoice,
   duplicateInvoice,
   deleteInvoice,
+  cancelInvoice,
+  archiveInvoice,
   sendInvoice,
   resendInvoice,
+  deliverInvoiceEmailNow,
+  remindInvoice,
   markInvoicePaid,
   getInvoiceForPdf,
   listInvoices,
   getInvoiceById,
   getInvoiceSummary,
-  getPublicInvoice,
   markOverdueInvoices,
 };

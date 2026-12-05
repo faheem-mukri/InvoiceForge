@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { clientApi } from '@/lib/api';
+import { parseClientsCsv } from '@/lib/csvImport';
 
 import PageHeader from '@/components/ui/PageHeader';
 import Card from '@/components/ui/Card';
@@ -13,8 +14,11 @@ import Input from '@/components/ui/Input';
 import Textarea from '@/components/ui/Textarea';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
+import CsvImportModal from '@/components/ui/CsvImportModal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import EmptyState from '@/components/ui/EmptyState';
+import Pagination from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
 import Spinner from '@/components/ui/Spinner';
 
 const EMPTY = {
@@ -42,30 +46,55 @@ export default function ClientsPage() {
   const router = useRouter();
 
   const [clients, setClients] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const abortRef = useRef(null);
 
   const [editing, setEditing] = useState(null); // null = closed; {} = new; {...} = edit
+  const [importOpen, setImportOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const trimmed = search.trim();
+      setPage(1);
+      setDebouncedSearch(trimmed.length >= 2 || trimmed.length === 0 ? trimmed : '');
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const load = useCallback(
-    async (q) => {
+    async (qArg, pageArg) => {
       if (!token) return;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const effectiveQ = qArg !== undefined ? qArg : debouncedSearch;
+      const effectivePage = pageArg !== undefined ? pageArg : page;
       setLoading(true);
       try {
-        const res = await clientApi.list(token, q ? { q } : {});
+        const res = await clientApi.list(
+          token,
+          { page: effectivePage, limit: 20, ...(effectiveQ ? { q: effectiveQ } : {}) },
+          { signal: ctrl.signal }
+        );
         setClients(res.data.clients || []);
+        setPagination(res.data.pagination || null);
       } catch (err) {
+        if (err.name === 'AbortError') return;
         if (err.status === 401) router.replace('/login');
         else toast.error(err.message || 'Could not load clients.');
       } finally {
         setLoading(false);
       }
     },
-    [token, router, toast]
+    [token, debouncedSearch, page, router, toast]
   );
 
   useEffect(() => {
@@ -138,7 +167,28 @@ export default function ClientsPage() {
       <PageHeader
         title="Clients"
         description="Manage the people and companies you invoice."
-        action={<Button onClick={openNew}>New Client</Button>}
+        action={
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => setImportOpen(true)}>
+              Import CSV
+            </Button>
+            <Button onClick={openNew}>New Client</Button>
+          </div>
+        }
+      />
+
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import Clients from CSV"
+        sampleHeaders="client_name,company_name,email,phone,billing_address,shipping_address,notes"
+        parseFn={parseClientsCsv}
+        onImportRow={(row) => clientApi.create(token, row)}
+        onComplete={({ imported, failed }) => {
+          if (imported > 0) toast.success(`Imported ${imported} client${imported === 1 ? '' : 's'}.`);
+          if (failed > 0) toast.error(`${failed} row${failed === 1 ? '' : 's'} failed to import.`);
+          load(search);
+        }}
       />
 
       <form
@@ -158,9 +208,7 @@ export default function ClientsPage() {
       </form>
 
       {loading ? (
-        <div className="flex items-center justify-center h-48">
-          <Spinner size={24} />
-        </div>
+        <SkeletonTable rows={6} columns={4} />
       ) : clients.length === 0 ? (
         <Card>
           <EmptyState
@@ -173,7 +221,23 @@ export default function ClientsPage() {
           </div>
         </Card>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <>
+        <div className="sm:hidden space-y-2.5">
+          {clients.map((c) => (
+            <div key={c.id} className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-medium text-sm text-gray-900 dark:text-white truncate">{c.client_name}</p>
+                <p className="text-xs text-gray-400 truncate">{c.company_name || c.email || '—'}</p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0 text-xs font-medium">
+                <button onClick={() => openEdit(c)} className="text-blue-600 dark:text-blue-400">Edit</button>
+                <button onClick={() => setDeleteTarget(c)} className="text-red-600 dark:text-red-400">Delete</button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden sm:block bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 dark:border-slate-800">
@@ -198,6 +262,8 @@ export default function ClientsPage() {
             </tbody>
           </table>
         </div>
+        <Pagination pagination={pagination} onPageChange={setPage} />
+        </>
       )}
 
       {/* Create / edit modal */}

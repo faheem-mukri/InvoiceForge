@@ -1,14 +1,19 @@
-// AES-256-GCM encryption for secrets at rest (e.g. TOTP 2FA secrets).
+// AES-256-GCM encryption for secrets at rest (TOTP 2FA secrets and connected
+// gateway credentials).
 //
-// Key source: ENCRYPTION_KEY env (32-byte hex, or any string which is hashed to
-// 32 bytes). Falls back to a key derived from JWT_ACCESS_SECRET so the app works
-// without extra config in dev — but set a dedicated ENCRYPTION_KEY in production.
+// In production a dedicated ENCRYPTION_KEY must be set. In non-production
+// environments (local dev / unit tests), falls back to JWT_ACCESS_SECRET or a
+// fixed dev key so tests can boot without extra setup.
 const crypto = require("crypto");
 
 const PREFIX = "enc:v1:";
 
 function getKey() {
-  const raw = process.env.ENCRYPTION_KEY || process.env.JWT_ACCESS_SECRET || "invoiceforge-dev-key";
+  const isProd = process.env.NODE_ENV === "production";
+  const raw = process.env.ENCRYPTION_KEY || (isProd ? "" : process.env.JWT_ACCESS_SECRET || "invoiceforge-dev-key");
+  if (!raw) {
+    throw new Error("ENCRYPTION_KEY must be configured in production.");
+  }
   if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, "hex");
   return crypto.createHash("sha256").update(raw).digest(); // 32 bytes
 }
@@ -24,7 +29,6 @@ function encrypt(plaintext) {
 
 function decrypt(value) {
   if (typeof value !== "string" || !value.startsWith(PREFIX)) {
-    // Legacy plaintext (or null) — return as-is.
     return value;
   }
   try {

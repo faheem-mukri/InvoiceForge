@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { authApi } from '@/lib/api';
 
@@ -14,11 +15,14 @@ import Spinner from '@/components/ui/Spinner';
 import AuthBrand from '@/components/auth/AuthBrand';
 import GoogleSignIn from '@/components/auth/GoogleSignIn';
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
 export default function LoginPage() {
   const { login } = useAuth();
 
   const [step, setStep] = useState('login'); // 'login' | '2fa'
   const [email, setEmail] = useState('');
+  const [emailTouched, setEmailTouched] = useState(false);
   const [password, setPassword] = useState('');
   const [mfaToken, setMfaToken] = useState('');
   const [restored, setRestored] = useState(false);
@@ -26,13 +30,14 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const trimmedEmail = email.trim();
+  const emailInvalid =
+    emailTouched && trimmedEmail.length > 0 && !EMAIL_PATTERN.test(trimmedEmail);
+
   async function finishLogin(wasRestored) {
-    // If the account had a scheduled deletion, logging in cancelled it. Stash a
-    // one-shot flag so the dashboard can welcome the user back.
     if (wasRestored && typeof window !== 'undefined') {
       sessionStorage.setItem('accountRestored', '1');
     }
-    // Cookies are set; fetch the profile so the UI has the user immediately.
     try {
       const me = await authApi.me();
       login(me.data);
@@ -43,10 +48,21 @@ export default function LoginPage() {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    setEmailTouched(true);
     setError('');
+
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
     setLoading(true);
     try {
-      const res = await authApi.login(email, password);
+      const res = await authApi.login(trimmedEmail, password);
       if (res.data?.twoFactorRequired) {
         setMfaToken(res.data.mfaToken);
         setRestored(!!res.data.restored);
@@ -55,7 +71,7 @@ export default function LoginPage() {
         await finishLogin(!!res.data?.restored);
       }
     } catch (err) {
-      setError(err.message || 'Something went wrong. Please try again.');
+      setError(err.message || 'Invalid email or password.');
     } finally {
       setLoading(false);
     }
@@ -64,12 +80,18 @@ export default function LoginPage() {
   async function handleVerify(e) {
     e.preventDefault();
     setError('');
+    const sanitized = code.trim();
+    if (sanitized.length < 6) {
+      setError('Enter the 6-digit verification code from your authenticator app.');
+      return;
+    }
+
     setLoading(true);
     try {
-      await authApi.twoFactorLogin(mfaToken, code.trim());
+      await authApi.twoFactorLogin(mfaToken, sanitized);
       await finishLogin(restored);
     } catch (err) {
-      setError(err.message || 'Invalid code.');
+      setError(err.message || 'Invalid authentication code.');
     } finally {
       setLoading(false);
     }
@@ -90,32 +112,54 @@ export default function LoginPage() {
   if (step === '2fa') {
     return (
       <div className="w-full max-w-md">
-        <AuthBrand subtitle="Two-factor authentication" />
+        <AuthBrand subtitle="Two-factor verification" />
         <Card>
           <form onSubmit={handleVerify} className="space-y-5">
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              Enter the 6-digit code from your authenticator app.
-            </p>
+            <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/30 p-3">
+              <ShieldCheck size={18} className="text-primary shrink-0 mt-0.5" />
+              <div className="text-xs text-muted-foreground leading-relaxed">
+                <p className="font-medium text-foreground">Authenticator required</p>
+                <p className="mt-0.5">
+                  Enter the 6-digit code from your authenticator app for{' '}
+                  <span className="font-medium text-foreground">{trimmedEmail}</span>.
+                </p>
+              </div>
+            </div>
+
             <Input
-              label="Authentication Code"
+              label="6-Digit Verification Code"
               value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="123456"
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="000000"
               inputMode="numeric"
               autoComplete="one-time-code"
+              className="text-center text-lg font-mono tracking-[0.35em]"
               autoFocus
               required
             />
+
             {error && <Alert variant="error">{error}</Alert>}
-            <Button type="submit" disabled={loading} className="w-full">
-              {loading ? <span className="flex items-center gap-2"><Spinner size={16} /> Verifying…</span> : 'Verify'}
+
+            <Button type="submit" disabled={loading || code.length < 6} className="w-full">
+              {loading ? (
+                <span className="flex items-center gap-2">
+                  <Spinner size={16} /> Verifying…
+                </span>
+              ) : (
+                'Verify & Sign In'
+              )}
             </Button>
+
             <button
               type="button"
-              onClick={() => { setStep('login'); setCode(''); setError(''); }}
-              className="block w-full text-center text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400"
+              onClick={() => {
+                setStep('login');
+                setCode('');
+                setError('');
+              }}
+              className="inline-flex items-center justify-center gap-1.5 w-full text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
             >
-              Back
+              <ArrowLeft size={13} /> Use a different account
             </button>
           </form>
         </Card>
@@ -128,37 +172,34 @@ export default function LoginPage() {
       <AuthBrand subtitle="Sign in to manage your invoices" />
 
       <Card>
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <Input
             label="Email Address"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
+            onBlur={() => setEmailTouched(true)}
+            placeholder="you@company.com"
             autoComplete="email"
+            error={emailInvalid ? 'Enter a valid email address.' : undefined}
+            autoFocus
             required
           />
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Password
-              </label>
-              <Link
-                href="/forgot-password"
-                className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
-              >
+          <PasswordInput
+            id="login-password"
+            label="Password"
+            labelRight={
+              <Link href="/forgot-password" className="text-xs font-medium text-primary hover:underline">
                 Forgot password?
               </Link>
-            </div>
-            <PasswordInput
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              autoComplete="current-password"
-              required
-            />
-          </div>
+            }
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Enter your password"
+            autoComplete="current-password"
+            required
+          />
 
           {error && <Alert variant="error">{error}</Alert>}
 
@@ -178,36 +219,38 @@ export default function LoginPage() {
           <GoogleSignIn onCredential={handleGoogle} text="signin_with" />
         </div>
 
-        <div className="relative my-6">
+        <div className="relative my-5">
           <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-200 dark:border-slate-700" />
+            <div className="w-full border-t border-border" />
           </div>
           <div className="relative flex justify-center">
-            <span className="px-3 bg-white dark:bg-slate-800 text-xs text-gray-400 dark:text-gray-500">
-              Don&apos;t have an account?
+            <span className="px-3 bg-card text-xs text-muted-foreground">
+              New to InvoiceForge?
             </span>
           </div>
         </div>
 
-        <Link href="/register">
-          <Button variant="secondary" className="w-full">
-            Create Account
-          </Button>
-        </Link>
+        <Button asChild variant="secondary" className="w-full">
+          <Link href="/register">Create Free Account</Link>
+        </Button>
 
         <Link
           href="/guest"
-          className="mt-4 block text-center text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors"
+          className="mt-4 block text-center text-xs text-muted-foreground hover:text-foreground transition-colors"
         >
           Or generate a quick invoice without an account →
         </Link>
       </Card>
 
-      <p className="mt-6 text-center text-xs text-gray-400 dark:text-gray-500">
-        By signing in, you agree to our{' '}
-        <Link href="/terms" className="underline hover:text-gray-600 dark:hover:text-gray-300 transition-colors">Terms</Link>
-        {' '}and{' '}
-        <Link href="/privacy" className="underline hover:text-gray-600 dark:hover:text-gray-300 transition-colors">Privacy Policy</Link>.
+      <p className="mt-5 text-center text-xs text-muted-foreground">
+        Protected by HTTPS &amp; httpOnly sessions ·{' '}
+        <Link href="/terms" className="underline hover:text-foreground transition-colors">
+          Terms
+        </Link>{' '}
+        ·{' '}
+        <Link href="/privacy" className="underline hover:text-foreground transition-colors">
+          Privacy
+        </Link>
       </p>
     </div>
   );

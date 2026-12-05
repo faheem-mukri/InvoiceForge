@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { productApi, businessApi } from '@/lib/api';
 import { formatMoney } from '@/lib/format';
+import { parseProductsCsv } from '@/lib/csvImport';
 
 import PageHeader from '@/components/ui/PageHeader';
 import Card from '@/components/ui/Card';
@@ -15,11 +16,13 @@ import Select from '@/components/ui/Select';
 import Textarea from '@/components/ui/Textarea';
 import Button from '@/components/ui/Button';
 import Modal from '@/components/ui/Modal';
+import CsvImportModal from '@/components/ui/CsvImportModal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import EmptyState from '@/components/ui/EmptyState';
+import Pagination from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
 import Spinner from '@/components/ui/Spinner';
-
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR'];
+import { SUPPORTED_CURRENCIES } from '@/lib/regions';
 
 const EMPTY = {
   name: '',
@@ -60,31 +63,57 @@ export default function ProductsPage() {
   const router = useRouter();
 
   const [products, setProducts] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [defaultCurrency, setDefaultCurrency] = useState('USD');
+  const abortRef = useRef(null);
 
   const [editing, setEditing] = useState(null); // null = closed; {} = new; {...} = edit
+  const [importOpen, setImportOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const trimmed = search.trim();
+      setPage(1);
+      setDebouncedSearch(trimmed.length >= 2 || trimmed.length === 0 ? trimmed : '');
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const load = useCallback(
-    async (q) => {
+    async (qArg, pageArg) => {
       if (!token) return;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const effectiveQ = qArg !== undefined ? qArg : debouncedSearch;
+      const effectivePage = pageArg !== undefined ? pageArg : page;
       setLoading(true);
       try {
-        const res = await productApi.list(token, q ? { q } : {});
-        setProducts(res.data || []);
+        const res = await productApi.list(
+          token,
+          { page: effectivePage, limit: 20, ...(effectiveQ ? { q: effectiveQ } : {}) },
+          { signal: ctrl.signal }
+        );
+        const list = Array.isArray(res.data) ? res.data : (res.data?.products || []);
+        setProducts(list);
+        setPagination(Array.isArray(res.data) ? null : (res.data?.pagination || null));
       } catch (err) {
+        if (err.name === 'AbortError') return;
         if (err.status === 401) router.replace('/login');
         else toast.error(err.message || 'Could not load products.');
       } finally {
         setLoading(false);
       }
     },
-    [token, router, toast]
+    [token, debouncedSearch, page, router, toast]
   );
 
   useEffect(() => {
@@ -94,12 +123,15 @@ export default function ProductsPage() {
       return;
     }
     load();
-    // Default new products to the business currency.
+  }, [authLoading, token, load, router]);
+
+  useEffect(() => {
+    if (authLoading || !token) return;
     businessApi
       .get(token)
       .then((res) => setDefaultCurrency(res.data?.default_currency || 'USD'))
       .catch(() => {});
-  }, [authLoading, token, load, router]);
+  }, [authLoading, token]);
 
   function openNew() {
     setForm({ ...EMPTY, currency: defaultCurrency });
@@ -175,7 +207,28 @@ export default function ProductsPage() {
       <PageHeader
         title="Products & Services"
         description="Save the items you invoice often, then add them to any invoice in one click."
-        action={<Button onClick={openNew}>New Item</Button>}
+        action={
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => setImportOpen(true)}>
+              Import CSV
+            </Button>
+            <Button onClick={openNew}>New Item</Button>
+          </div>
+        }
+      />
+
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import Products & Services from CSV"
+        sampleHeaders="name,description,sku,type,unit,unit_price,currency,tax_rate"
+        parseFn={(csvText) => parseProductsCsv(csvText, defaultCurrency)}
+        onImportRow={(row) => productApi.create(token, row)}
+        onComplete={({ imported, failed }) => {
+          if (imported > 0) toast.success(`Imported ${imported} item${imported === 1 ? '' : 's'}.`);
+          if (failed > 0) toast.error(`${failed} row${failed === 1 ? '' : 's'} failed to import.`);
+          load(search);
+        }}
       />
 
       <form
@@ -195,9 +248,7 @@ export default function ProductsPage() {
       </form>
 
       {loading ? (
-        <div className="flex items-center justify-center h-48">
-          <Spinner size={24} />
-        </div>
+        <SkeletonTable rows={6} columns={5} />
       ) : products.length === 0 ? (
         <Card>
           <EmptyState
@@ -210,7 +261,25 @@ export default function ProductsPage() {
           </div>
         </Card>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+        <>
+        <div className="sm:hidden space-y-2.5">
+          {products.map((p) => (
+            <div key={p.id} className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-medium text-sm text-gray-900 dark:text-white truncate">{p.name}</p>
+                <p className="text-xs text-gray-400 tabular-nums mt-0.5">
+                  {formatMoney(p.unit_price, p.currency)}{p.unit ? ` / ${p.unit}` : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0 text-xs font-medium">
+                <button onClick={() => openEdit(p)} className="text-blue-600 dark:text-blue-400">Edit</button>
+                <button onClick={() => setDeleteTarget(p)} className="text-red-600 dark:text-red-400">Delete</button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden sm:block bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-200 dark:border-slate-800">
@@ -250,6 +319,8 @@ export default function ProductsPage() {
             </tbody>
           </table>
         </div>
+        <Pagination pagination={pagination} onPageChange={setPage} />
+        </>
       )}
 
       {/* Create / edit modal */}
@@ -283,7 +354,7 @@ export default function ProductsPage() {
               label="Currency"
               value={form.currency}
               onChange={(e) => setForm({ ...form, currency: e.target.value })}
-              options={CURRENCIES.map((c) => ({ value: c, label: c }))}
+              options={SUPPORTED_CURRENCIES.map((c) => ({ value: c, label: c }))}
             />
             <Input label="Default Tax Rate %" type="number" min="0" step="0.01" value={form.taxRate} onChange={(e) => setForm({ ...form, taxRate: e.target.value })} placeholder="0" />
           </div>

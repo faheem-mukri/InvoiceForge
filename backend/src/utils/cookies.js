@@ -49,4 +49,25 @@ function clearAuthCookies(res) {
   res.clearCookie(REFRESH_COOKIE, baseOptions);
 }
 
-module.exports = { setAuthCookies, clearAuthCookies, ACCESS_COOKIE, REFRESH_COOKIE };
+const OPS_COOKIE = "ops_admin_token";
+
+function setOpsCookie(res, token) {
+  res.cookie(OPS_COOKIE, token, {
+    ...baseOptions,
+    maxAge: 4 * 60 * 60 * 1000, // 4h
+  });
+}
+
+function clearOpsCookie(res) {
+  res.clearCookie(OPS_COOKIE, baseOptions);
+}
+
+module.exports = {
+  setAuthCookies,
+  clearAuthCookies,
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  OPS_COOKIE,
+  setOpsCookie,
+  clearOpsCookie,
+};
